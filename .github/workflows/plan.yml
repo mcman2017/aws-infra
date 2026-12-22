@@ -77,6 +77,11 @@ jobs:
       # The rules are the ones built into this Trivy version, so the same
       # commit always gets the same verdict. Findings I have accepted are
       # marked next to the resource, with the reason (terraform/security.tf).
+      #
+      # Trivy is given the terraform folder, and sites.yml sits outside it.
+      # So do not count on this scan for what is made from that list: each
+      # site's channel parameters and the host's permission to create each
+      # site's key. The validate and tflint steps below do read the file.
       - name: Scan for insecure configuration
         run: trivy config --skip-check-update --severity HIGH,CRITICAL --exit-code 1 terraform
 

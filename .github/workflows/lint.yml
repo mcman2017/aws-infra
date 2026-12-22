@@ -1,6 +1,7 @@
 # Nothing here needs AWS. These checks read files and say whether they are
-# well formed, so they run on every push and every pull request, including
-# ones from forks. Terraform has its own checks in plan.yml.
+# well formed, and one job runs the host's two scripts against stand-ins.
+# They run on every push and every pull request, including ones from forks.
+# Terraform has its own checks in plan.yml.
 
 name: lint
 
@@ -121,6 +122,25 @@ jobs:
       - name: shellcheck
         if: ${{ !cancelled() }}
         run: shellcheck scripts/*.sh ansible/roles/*/files/*.sh terraform/first-boot.sh.tftpl
+
+  host-scripts:
+    name: Host scripts against stand-ins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # site-sync and selfcheck only run for real on the host: they call
+      # AWS, Docker and Caddy. The tests run copies of them in a scratch
+      # folder with those three replaced by stand-ins, and check what the
+      # scripts decide, above all when a step fails. Everything else is the
+      # runner's own GNU tools, as on the host. Python and jq are on the
+      # runner already, and the tests use nothing else.
+      - name: Run the scripts through their scenarios
+        run: python3 -m unittest discover --start-directory tests --verbose
 
   caddy:
     name: Caddyfile

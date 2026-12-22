@@ -1,0 +1,20 @@
+---
+# The strictest built-in profile. If a rule is wrong for this repository I
+# would rather skip it here, with a reason, than lower the whole bar.
+profile: production
+
+# Lint what is in the repository. Do not download collections or roles:
+# the playbook uses built-in modules only.
+offline: true
+
+# Not Ansible. The CloudFormation template uses tags the Ansible YAML loader
+# does not know, and each of these has its own linter in lint.yml or plan.yml.
+exclude_paths:
+  - bootstrap/
+  - terraform/
+  - docs/
+  - .github/
+
+# The playbook is not in a directory called "playbooks", so say what it is.
+kinds:
+  - playbook: "ansible/local.yml"

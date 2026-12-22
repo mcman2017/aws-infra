@@ -1,0 +1,135 @@
+# Three things this repository relies on can change without a commit here.
+# Once a week, and on demand, check each of them against the world.
+#
+#   cloudflare-ranges   the firewall allows a reviewed copy of Cloudflare's
+#                       address list; has the published list moved?
+#   origin-pull-ca      Caddy trusts a committed copy of Cloudflare's client
+#                       CA; has Cloudflare replaced it, or is it about to expire?
+#   host-age            patching works by replacing the host every week; is
+#                       the host that serves the site actually young?
+#
+# None of these jobs uses AWS or any secret. A failure is a prompt for a
+# human to read the difference and open a pull request, never an automatic
+# change to a firewall or a trust store.
+#
+# GitHub pauses scheduled workflows in a repository with no activity for
+# sixty days and sends an email first. Re-enable it from the Actions tab.
+
+name: drift
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drift
+  cancel-in-progress: true
+
+# GitHub's default shell does not stop when the first command of a pipe
+# fails. Naming bash turns that on.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cloudflare-ranges:
+    name: Cloudflare address ranges
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the reviewed list with the published one
+        run: |
+          # A failed download or an empty file is judged below, with a clear
+          # message, so neither is allowed to stop the script here.
+          published=$(curl -fsS --retry 3 https://www.cloudflare.com/ips-v4 | tr -d '\r' | sed '/^$/d' | sort || true)
+          committed=$(grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' terraform/cloudflare.auto.tfvars | sort || true)
+
+          # An error page or an empty answer must not look like "Cloudflare
+          # now publishes no ranges".
+          if [[ -z "$published" ]] || grep -Evq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' <<<"$published"; then
+            echo "::error::The published list did not come back as a list of IPv4 ranges. Run the job again."
+            exit 1
+          fi
+
+          if [[ "$published" == "$committed" ]]; then
+            echo "The reviewed list matches the published list ($(wc -l <<<"$committed") ranges)."
+            exit 0
+          fi
+
+          echo "::error::Cloudflare's published IPv4 ranges differ from terraform/cloudflare.auto.tfvars."
+          echo "Lines starting with < are only in the repository, with > only at Cloudflare:"
+          diff <(echo "$committed") <(echo "$published") || true
+          exit 1
+
+  origin-pull-ca:
+    name: Cloudflare origin pull CA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the committed certificate with the published one
+        run: |
+          committed=ansible/roles/caddy/files/authenticated_origin_pull_ca.pem
+          published=$(mktemp)
+          curl -fsS --retry 3 -o "$published" https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem
+
+          ours=$(openssl x509 -in "$committed" -noout -fingerprint -sha256)
+          theirs=$(openssl x509 -in "$published" -noout -fingerprint -sha256)
+          if [[ "$ours" != "$theirs" ]]; then
+            echo "::error::Cloudflare publishes a different origin pull CA than the one committed here."
+            echo "committed: $ours"
+            echo "published: $theirs"
+            exit 1
+          fi
+
+          # Sixty days is enough time to notice, read Cloudflare's notice
+          # and roll the new certificate out.
+          if ! openssl x509 -in "$committed" -noout -checkend $((60 * 24 * 3600)) >/dev/null; then
+            echo "::error::The committed origin pull CA expires within sixty days: $(openssl x509 -in "$committed" -noout -enddate)"
+            exit 1
+          fi
+
+          echo "The committed certificate is the published one. $(openssl x509 -in "$committed" -noout -enddate)"
+
+  host-age:
+    name: Age of the live host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read the launch time the site reports
+        run: |
+          # Before go-live, or during an outage, there is nothing to read.
+          # This job is about patch age, not uptime, so it says so and passes.
+          # The value comes from a public URL, so it is used only if it looks
+          # exactly like a UTC timestamp.
+          launched_at=$(curl -fsS --retry 3 https://theclamlife.com/deploy.json | jq -er .instance_launched_at) || launched_at=""
+          if ! [[ "$launched_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+            echo "::warning::Could not read instance_launched_at from https://theclamlife.com/deploy.json. Nothing was checked."
+            exit 0
+          fi
+
+          now=$(date -u +%s)
+          launched=$(date -u -d "$launched_at" +%s)
+          age_days=$(( (now - launched) / 86400 ))
+          echo "The live host was launched at $launched_at, $age_days day(s) ago."
+
+          # The Auto Scaling group retires an instance after seven days.
+          # Nine leaves room for a slow replacement and for this job's own
+          # weekly rhythm.
+          if ((age_days > 9)); then
+            echo "::error::The live host is $age_days days old. Weekly replacement is not happening; see docs/runbooks/rebuild.md."
+            exit 1
+          fi

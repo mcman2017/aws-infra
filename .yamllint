@@ -1,0 +1,31 @@
+# One YAML style for the whole repository: playbooks, workflows, the Compose
+# file and the CloudFormation template.
+#
+# ansible-lint reads this file too and refuses to start unless the five
+# settings marked below have exactly these values.
+
+extends: default
+
+rules:
+  # Workflow files and the CloudFormation template do not start with "---".
+  document-start: disable
+
+  # Long enough for an ARN or a download URL on one line.
+  line-length:
+    max: 160
+
+  # "on:" in a workflow is a key, not a boolean.
+  truthy:
+    check-keys: false
+
+  braces:
+    max-spaces-inside: 1 # required by ansible-lint
+
+  comments:
+    min-spaces-from-content: 1 # required by ansible-lint
+
+  comments-indentation: false # required by ansible-lint
+
+  octal-values:
+    forbid-implicit-octal: true # required by ansible-lint
+    forbid-explicit-octal: true # required by ansible-lint

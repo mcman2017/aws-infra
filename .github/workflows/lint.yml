@@ -1,0 +1,114 @@
+# Nothing here needs AWS. These checks read files and say whether they are
+# well formed, so they run on every push and every pull request, including
+# ones from forks. Terraform has its own checks in plan.yml.
+
+name: lint
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+# GitHub's default shell does not stop when the first command of a pipe
+# fails. Naming bash turns that on.
+defaults:
+  run:
+    shell: bash
+
+env:
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  python-linters:
+    name: YAML, Ansible, CloudFormation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ansible-lint brings a current ansible-core, which needs Python 3.13
+      # here. The host runs the older ansible-core that Amazon Linux ships,
+      # so the playbook sticks to built-in modules that exist in both.
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install the linters
+        run: python -m pip install --disable-pip-version-check --quiet yamllint==1.38.0 ansible-lint==26.11.1 cfn-lint==1.64.0
+
+      - name: yamllint
+        run: yamllint --strict .
+
+      - name: ansible-lint
+        if: ${{ !cancelled() }}
+        run: ansible-lint
+
+      - name: cfn-lint
+        if: ${{ !cancelled() }}
+        run: cfn-lint bootstrap/bootstrap.yaml
+
+  workflows-and-shell:
+    name: Workflows and shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # actionlint also runs shellcheck over every "run:" block.
+      - name: actionlint
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      # The first-boot script is a Terraform template. The only template
+      # syntax in it is a block of plain assignments, so it is still valid
+      # shell and can be checked like the others.
+      - name: shellcheck
+        if: ${{ !cancelled() }}
+        run: shellcheck scripts/*.sh ansible/roles/*/files/*.sh terraform/first-boot.sh.tftpl
+
+  caddy:
+    name: Caddyfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Validate with the exact image the host runs, read from compose.yaml,
+      # so an image bump and a Caddyfile change are tested against each
+      # other. Caddy loads the certificate while validating, so it gets a
+      # throwaway one.
+      - name: Validate the Caddyfile with the pinned image
+        run: |
+          image=$(awk '$1 == "image:" { print $2 }' ansible/roles/caddy/files/compose.yaml)
+          config=$(mktemp -d)
+          mkdir "$config/tls"
+          cp ansible/roles/caddy/files/Caddyfile ansible/roles/caddy/files/authenticated_origin_pull_ca.pem "$config/"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj "/CN=theclamlife.com" \
+            -addext "subjectAltName=DNS:theclamlife.com,DNS:*.theclamlife.com" \
+            -keyout "$config/tls/key.pem" -out "$config/tls/cert.pem"
+          chmod -R a+rX "$config"
+          docker run --rm --volume "$config:/etc/caddy:ro" "$image" caddy validate --config /etc/caddy/Caddyfile

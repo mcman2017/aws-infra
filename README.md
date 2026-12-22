@@ -180,11 +180,15 @@ scripts/
   plan-summary.sh         terraform plan into the job summary
   wait-for-host.sh        wait until the group has one healthy host
   run-on-host.sh          run a command document on the host and wait
+tests/
+  test_host_scripts.py    site-sync and selfcheck run against stand-ins: what
+                          they do when a step fails
 .github/
   workflows/plan.yml      pull requests: format, scan, validate, lint, plan
   workflows/apply.yml     main: plan, approval, apply, wait, converge
   workflows/lint.yml      YAML, Ansible, CloudFormation, workflows, shell, the
-                          Caddyfile as rendered for the sites in sites.yml
+                          Caddyfile as rendered for the sites in sites.yml,
+                          and the tests of the two host scripts
   workflows/drift.yml     weekly: Cloudflare ranges, client CA, age of the host
   dependabot.yml          proposes new pins for the Actions and the Caddy image
 docs/

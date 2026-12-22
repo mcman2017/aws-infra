@@ -56,4 +56,6 @@ What I did not want was a second copy of anything: a second Caddyfile block type
 
 The lint workflow renders and validates the Caddyfile for the real list of sites. The rebuild drill in `docs/runbooks/rebuild.md` checks every site after a replacement, and a new host does not take the address until it answers for all of them.
 
+The two scripts that run on the host, `site-sync` and `selfcheck`, have tests in `tests/`. They run copies of the scripts in a scratch folder, with AWS, Docker and Caddy replaced by stand-ins, and check what the scripts do with two sites: when a release is missing, when an archive is not what it should be, and when a step on the host itself fails. That last group exists because a review of this change found one. The loop over the sites had turned off the shell's stop-on-error for everything it called, so a link that could not be switched was reported as served. The tests fail on that version of the script.
+
 The separation between sites is two IAM policies per site, short enough to read. Reading is not proof, so the runbook has a check to run whenever a site is added: ask IAM whether one site's role may write under the other site's key, and expect a refusal.

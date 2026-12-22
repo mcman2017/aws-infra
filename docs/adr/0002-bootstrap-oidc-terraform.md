@@ -1,6 +1,6 @@
 # 0002: A CloudFormation bootstrap, then Terraform from GitHub Actions with OIDC
 
-Status: accepted, December 2026
+Status: accepted, December 2026. Extended by [0004](0004-one-host-several-sites.md): each site repository now has its own pair of roles, limited to that site.
 
 ## Context
 

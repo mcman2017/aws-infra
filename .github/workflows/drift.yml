@@ -114,7 +114,8 @@ jobs:
           # Before go-live, or during an outage, there is nothing to read.
           # This job is about patch age, not uptime, so it says so and passes.
           # The value comes from a public URL, so it is used only if it looks
-          # exactly like a UTC timestamp.
+          # exactly like a UTC timestamp. Every site on the host reports the
+          # same launch time, so one of them is asked.
           launched_at=$(curl -fsS --retry 3 https://theclamlife.com/deploy.json | jq -er .instance_launched_at) || launched_at=""
           if ! [[ "$launched_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
             echo "::warning::Could not read instance_launched_at from https://theclamlife.com/deploy.json. Nothing was checked."

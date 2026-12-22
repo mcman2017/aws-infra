@@ -48,6 +48,8 @@ What I did not want was a second copy of anything: a second Caddyfile block type
 
 **The project keeps its first name.** Roles, parameters, buckets and tags are all called `theclamlife`, whichever site they serve. Renaming them would mean replacing most of what is in the account for the sake of a label.
 
+**One sync command serves every site.** A deploy asks the host to run `site-sync`, and one run covers every site and fails if any of them has a problem. A site's deploy should not turn red because of another site. So when the run fails, each site's workflow looks for the line the script prints for its own channel, and then, as always, asks the public site which commit it serves. The script prints that line only after the link and `deploy.json` are both in place, and a step that fails ends that site's turn without taking the next site's turn away.
+
 **The watchdog guards the web server, not each site.** The minute-by-minute self-check restarts Caddy, and then asks for a replacement, only when Caddy answers for no site at all. If Caddy is up and one site is missing, the cause is the configuration, and restarting Caddy on a configuration it has refused would take the working sites down too. That case is logged, and the converge run that caused it fails where I can see it.
 
 ## How I know it works

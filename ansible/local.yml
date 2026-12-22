@@ -20,6 +20,13 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  # A handler that was notified still runs when a later task fails. Without
+  # this, a certificate installed by the tls role would never be loaded if
+  # the same run then failed in the site role: the next run finds the file
+  # unchanged, notifies nobody, and Caddy keeps the old certificate in
+  # memory. On a first boot that fails before Caddy exists, the price is one
+  # more failed step in a run that has already failed.
+  force_handlers: true
   environment:
     AWS_DEFAULT_REGION: "{{ aws_region }}"
   vars:

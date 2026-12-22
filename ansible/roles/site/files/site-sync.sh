@@ -25,6 +25,14 @@
 # release cannot be fetched, the channel keeps serving what it had, the other
 # channels and sites are still brought up to date, and the script exits
 # non-zero so the caller sees it.
+#
+# Any other step that fails (a link that cannot be made, a deploy.json that
+# cannot be written) ends that site's turn at once. The other sites still get
+# theirs, and the script exits non-zero.
+#
+# Each line that says "<site> <channel>: now serving <sha>" or "already
+# serving <sha>" is printed only after both the link and deploy.json are in
+# place. Ansible and the sites' deploy workflows read those lines.
 set -euo pipefail
 
 export HOME=/root
@@ -62,7 +70,8 @@ pointer() {
 }
 
 # Download and unpack one release into a scratch directory. Every step is
-# checked by hand because "set -e" is off inside a function called from "if".
+# checked by hand: fetch calls this from "if", and bash ignores "set -e"
+# inside a function called as a condition.
 unpack() {
   local sha=$1 scratch=$2
 
@@ -126,18 +135,21 @@ write_meta() {
   fi
 }
 
+# Point a channel at a release that is already on disk. The link first, then
+# deploy.json: if the second step fails, deploy.json goes on naming the
+# earlier commit, and a deploy that asks the site what it serves fails. The
+# other order could report a commit that is not being served.
 switch() {
-  local channel=$1 sha=$2 deployed_at=$3
+  local channel=$1 sha=$2 deployed_at=$3 verb=already
 
-  if [[ "$(readlink "$dir/$channel" 2>/dev/null || true)" == "releases/$sha" ]]; then
-    log "$site $channel: already serving $sha"
-  else
+  if [[ "$(readlink "$dir/$channel" 2>/dev/null || true)" != "releases/$sha" ]]; then
     ln -sfn "releases/$sha" "$dir/.$channel.next"
     mv -T "$dir/.$channel.next" "$dir/$channel"
-    log "$site $channel: now serving $sha"
+    verb=now
   fi
 
   write_meta "$channel" "$sha" "$deployed_at"
+  log "$site $channel: $verb serving $sha"
 }
 
 # Keep the releases in use, plus the newest few for a quick rollback.
@@ -161,7 +173,9 @@ prune() {
 }
 
 # Bring both channels of the current site up to date. Returns non-zero if
-# either could not be.
+# either could not be. The steps here and in switch, write_meta and prune
+# are not checked one by one: they rely on "set -e", so this function must
+# never be called as a condition (see the loop at the end).
 sync_site() {
   local channel answer sha set_at deployed_at failed=0
 
@@ -233,7 +247,22 @@ while IFS= read -r site; do
   fi
 
   dir="$ROOT/$site"
-  if ! sync_site; then
+
+  # Not "if ! sync_site": bash ignores "set -e" inside a function called as
+  # a condition, and then a failed step would go unnoticed and the steps
+  # after it would run anyway. In a subshell that is a plain command,
+  # "set -e" holds, so the first failed step ends this site's turn. "set +e"
+  # around it keeps that from ending the whole script, so the next site
+  # still gets its turn.
+  set +e
+  (
+    set -e
+    sync_site
+  )
+  result=$?
+  set -e
+  if ((result != 0)); then
+    log "$site: not brought fully up to date; the reason is above"
     status=1
   fi
 done <<<"$names"

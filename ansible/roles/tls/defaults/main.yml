@@ -1,0 +1,14 @@
+---
+# Where the key and certificate live on the host. The Caddyfile reads the
+# same paths, because /etc/caddy is mounted into the container unchanged.
+tls_dir: /etc/caddy/tls
+
+# Parameter Store is the only durable copy. The key is a SecureString that
+# the host creates once; the signing request is what I paste into Cloudflare;
+# the certificate is what Cloudflare gives back and I paste in by hand.
+tls_key_parameter: /theclamlife/tls/key
+tls_csr_parameter: /theclamlife/tls/csr
+tls_cert_parameter: /theclamlife/tls/cert
+
+tls_common_name: theclamlife.com
+tls_subject_alt_name: "DNS:theclamlife.com,DNS:*.theclamlife.com"

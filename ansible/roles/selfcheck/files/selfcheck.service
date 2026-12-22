@@ -1,0 +1,8 @@
+# Installed by Ansible (roles/selfcheck).
+[Unit]
+Description=Check that Caddy answers, and act if it does not
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/selfcheck

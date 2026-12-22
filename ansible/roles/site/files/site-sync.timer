@@ -1,0 +1,14 @@
+# Installed by Ansible (roles/site).
+#
+# The deploy workflows ask for a sync directly, so this timer is the safety
+# net: a host that missed the request still catches up within five minutes.
+[Unit]
+Description=Run site-sync every five minutes
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target

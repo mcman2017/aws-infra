@@ -1,0 +1,15 @@
+# Installed by Ansible (roles/converge).
+#
+# The apply workflow asks for a converge right after a merge, so this timer
+# is the safety net: within half an hour the host matches main, whoever or
+# whatever missed the request.
+[Unit]
+Description=Run converge every thirty minutes
+
+[Timer]
+OnActiveSec=30min
+OnUnitActiveSec=30min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

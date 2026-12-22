@@ -1,0 +1,9 @@
+# Installed by Ansible (roles/site).
+[Unit]
+Description=Make /srv/site match the channel parameters
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/site-sync

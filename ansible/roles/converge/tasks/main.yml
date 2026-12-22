@@ -1,0 +1,38 @@
+---
+# Keeps the host converging after first boot: a timer for changes in Git,
+# and a script the Systems Manager document theclamlife-converge calls for
+# "now". Whoever can push to main controls this host; see docs/adr/0003.
+
+- name: Create the state directory
+  ansible.builtin.file:
+    path: /var/lib/theclamlife
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install converge
+  ansible.builtin.copy:
+    src: converge.sh
+    dest: /usr/local/sbin/converge
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the converge units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - converge.service
+    - converge.timer
+
+- name: Enable the converge timer
+  ansible.builtin.systemd_service:
+    name: converge.timer
+    daemon_reload: true
+    enabled: true
+    state: started

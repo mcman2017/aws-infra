@@ -1,0 +1,39 @@
+# One container. Compose is here for the declarative file and the restart
+# policy, not for orchestration.
+
+name: caddy
+
+services:
+  caddy:
+    # The official Caddy image, pulled through Amazon's public mirror of
+    # Docker Hub's library so the host does not depend on Docker Hub's
+    # anonymous pull limits. The digest is the multi-architecture index, the
+    # same on both registries; the tag is only there for people.
+    image: public.ecr.aws/docker/library/caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    restart: unless-stopped
+
+    # TCP only, and only 443. See the Caddyfile for why there is no 80.
+    ports:
+      - "443:443/tcp"
+
+    # Same paths inside and outside, both read-only. /srv/site is mounted
+    # whole so that the channel links, which point at sibling folders,
+    # resolve inside the container too.
+    volumes:
+      - /etc/caddy:/etc/caddy:ro
+      - /srv/site:/srv/site:ro
+
+    # The container cannot change itself. What Caddy wants to write goes to
+    # memory and is not needed after a restart: certificates are files.
+    read_only: true
+    tmpfs:
+      - /data
+      - /config
+
+    # Binding a port below 1024 is the only privilege Caddy needs.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true

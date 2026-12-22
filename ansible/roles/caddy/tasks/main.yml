@@ -1,0 +1,60 @@
+---
+# Caddy, as one container. The three files this role installs are the whole
+# web server: files/compose.yaml, files/Caddyfile and Cloudflare's client CA.
+#
+# The configuration directory is mounted into the container as a directory,
+# not file by file. Ansible replaces a file by renaming a new one over it,
+# and a single-file mount would keep showing the old one.
+
+- name: Create the configuration and project directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/caddy
+    - /opt/caddy
+
+- name: Install Cloudflare's origin pull CA certificate
+  ansible.builtin.copy:
+    src: authenticated_origin_pull_ca.pem
+    dest: /etc/caddy/authenticated_origin_pull_ca.pem
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload caddy
+
+- name: Install the Caddyfile
+  ansible.builtin.copy:
+    src: Caddyfile
+    dest: /etc/caddy/Caddyfile
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload caddy
+
+- name: Install the Compose project
+  ansible.builtin.copy:
+    src: compose.yaml
+    dest: /opt/caddy/compose.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+# "up" is itself idempotent: it does nothing when the container already
+# matches the file, and recreates it when the image or the settings changed.
+# Compose reports what it did on stderr.
+- name: Start Caddy
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - --project-directory
+      - /opt/caddy
+      - up
+      - --detach
+      - --wait
+  register: caddy_up
+  changed_when: caddy_up.stderr is search('Created|Recreated|Started')

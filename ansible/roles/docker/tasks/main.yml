@@ -1,0 +1,54 @@
+---
+# Docker from the Amazon Linux repository, plus the Compose plugin.
+
+- name: Install Docker
+  ansible.builtin.dnf:
+    name: docker
+    state: present
+
+- name: Create the Docker configuration directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# One log system instead of two. Container output goes to the journal, where
+# roles/base caps its size, and "journalctl CONTAINER_NAME=caddy-caddy-1"
+# reads it.
+- name: Send container logs to the journal
+  ansible.builtin.copy:
+    src: daemon.json
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_daemon_config
+
+# Restarted only when its configuration changed. On first boot that is the
+# same as started.
+- name: Enable and start Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: "{{ 'restarted' if docker_daemon_config.changed else 'started' }}"
+
+- name: Create the plugin directory
+  ansible.builtin.file:
+    path: /usr/local/lib/docker/cli-plugins
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The checksum is the pin. A download that does not match is discarded, and
+# a matching file already on disk is not downloaded again.
+- name: Install the Compose plugin
+  ansible.builtin.get_url:
+    url: "https://github.com/docker/compose/releases/download/v{{ docker_compose_version }}/docker-compose-linux-aarch64"
+    dest: /usr/local/lib/docker/cli-plugins/docker-compose
+    checksum: "sha256:{{ docker_compose_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"

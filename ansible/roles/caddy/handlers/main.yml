@@ -1,0 +1,29 @@
+---
+# A reload, not a restart: Caddy loads the new configuration next to the old
+# one and switches without dropping connections. If the new configuration is
+# wrong, Caddy keeps the old one and this handler fails, which fails the run.
+# --force makes Caddy read the certificate files again even when the
+# Caddyfile itself did not change.
+#
+# The tls role notifies this handler too. The retries cover a container that
+# was started a moment ago and is not listening for the reload yet.
+- name: Reload caddy
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - --project-directory
+      - /opt/caddy
+      - exec
+      - --no-TTY
+      - caddy
+      - caddy
+      - reload
+      - --config
+      - /etc/caddy/Caddyfile
+      - --force
+  register: caddy_reload
+  changed_when: true
+  retries: 5
+  delay: 3
+  until: caddy_reload.rc == 0

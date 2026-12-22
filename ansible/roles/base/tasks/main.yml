@@ -1,0 +1,65 @@
+---
+# What the host needs before anything specific to this project.
+#
+# Updates, and why there is no task for them.
+#
+# Amazon Linux 2023 pins its package repositories to the release the image
+# was built from. On a running host "dnf upgrade" offers nothing new until
+# someone moves that pin with --releasever. Amazon does this on purpose, so
+# that every host built from one image is identical, and I keep it that way.
+#
+# So this role installs no dnf-automatic and never upgrades in place.
+# Patching is replacement: the Auto Scaling group retires every instance
+# after seven days (terraform/compute.tf, max_instance_lifetime), and the
+# launch template resolves the newest Amazon Linux 2023 image at each launch.
+# A new kernel arrives the same way as a new library, which is why there is
+# no reboot handling here either: the replacement is the reboot.
+#
+# The cost is that a fix can take up to a week, plus the time Amazon needs
+# to publish an image. To patch sooner, start an instance refresh
+# (docs/runbooks/rebuild.md). The drift workflow fails if the live host is
+# ever older than nine days, because then this scheme has stopped working.
+
+- name: Install base packages
+  ansible.builtin.dnf:
+    name:
+      - chrony
+      - git
+      - gzip
+      - jq
+      - openssl
+      - tar
+    state: present
+
+- name: Keep the clock synchronised
+  ansible.builtin.systemd_service:
+    name: chronyd
+    enabled: true
+    state: started
+
+# Nothing can reach port 22 through the security group, and access is by
+# Session Manager. A daemon nobody can use is still one more thing to patch.
+- name: Stop and disable the SSH daemon
+  ansible.builtin.systemd_service:
+    name: sshd
+    enabled: false
+    state: stopped
+
+- name: Create the journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Host and container logs all go to the journal (see the docker role). The
+# cap keeps them from filling a 10 GB disk.
+- name: Cap the size of the journal
+  ansible.builtin.copy:
+    src: journald-size.conf
+    dest: /etc/systemd/journald.conf.d/50-size.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart journald

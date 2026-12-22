@@ -1,0 +1,53 @@
+---
+# The site's files. This role installs the script that fetches releases and
+# switches channels; the content itself comes from the site repository's
+# deploy workflow, never from this repository.
+
+- name: Create the site directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /srv/site
+    - /srv/site/releases
+    - /srv/site/meta
+    - /srv/site/meta/live
+    - /srv/site/meta/preview
+
+- name: Install site-sync
+  ansible.builtin.copy:
+    src: site-sync.sh
+    dest: /usr/local/bin/site-sync
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the site-sync units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - site-sync.service
+    - site-sync.timer
+
+- name: Enable the site-sync timer
+  ansible.builtin.systemd_service:
+    name: site-sync.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+
+# A new host must hold the live release before it takes the Elastic IP, so
+# the first sync happens here and a failure stops the play. On a host that
+# is already serving this is a quick no-op.
+- name: Bring both channels up to date
+  ansible.builtin.command:
+    cmd: /usr/local/bin/site-sync
+  register: site_sync_run
+  changed_when: "'now serving' in site_sync_run.stdout"

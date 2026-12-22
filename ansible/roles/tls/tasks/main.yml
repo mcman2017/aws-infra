@@ -1,0 +1,292 @@
+---
+# The origin's private key and certificate.
+#
+# The key is generated on the host and stored in Parameter Store, encrypted.
+# It never passes through GitHub, Terraform state or a laptop. Every later
+# host reads the same key back, so a replacement serves the same certificate.
+#
+# The certificate comes from Cloudflare's Origin CA, by hand, once:
+#   1. the host stores a signing request at /theclamlife/tls/csr
+#   2. I paste the request into Cloudflare and get a certificate
+#   3. I store the certificate at /theclamlife/tls/cert
+#   4. the next run of this role installs it
+# Until step 3 the host serves a self-signed certificate, which Cloudflare
+# accepts in "Full" mode and rejects in "Full (strict)".
+#
+# The key itself never appears on a command line or in a log: it travels as
+# a file, and the two tasks that hold its text have no_log set.
+
+- name: Create the TLS directory
+  ansible.builtin.file:
+    path: "{{ tls_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# ------------------------------------------------------------------ the key
+
+# Asks for the name only, so this task can show its output and its errors.
+- name: Check whether a private key exists in Parameter Store
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - get-parameter
+      - --name
+      - "{{ tls_key_parameter }}"
+      - --query
+      - Parameter.Name
+      - --output
+      - text
+  register: tls_key_check
+  changed_when: false
+  failed_when:
+    - tls_key_check.rc != 0
+    - "'ParameterNotFound' not in tls_key_check.stderr"
+
+- name: Generate and store a private key
+  when: tls_key_check.rc != 0
+  block:
+    - name: Generate an ECDSA P-256 key
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - genpkey
+          - -algorithm
+          - EC
+          - -pkeyopt
+          - ec_paramgen_curve:P-256
+          - -out
+          - "{{ tls_dir }}/key.candidate"
+      changed_when: true
+
+    # If two hosts ever get here at once, the first write wins and the
+    # second is refused. Both then read back the winner below.
+    - name: Store the key unless one was stored in the meantime
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ssm
+          - put-parameter
+          - --name
+          - "{{ tls_key_parameter }}"
+          - --description
+          - Private key of the origin certificate. Created by the host.
+          - --type
+          - SecureString
+          - --value
+          - "file://{{ tls_dir }}/key.candidate"
+          - --no-overwrite
+      register: tls_key_store
+      changed_when: tls_key_store.rc == 0
+      failed_when:
+        - tls_key_store.rc != 0
+        - "'ParameterAlreadyExists' not in tls_key_store.stderr"
+  always:
+    - name: Remove the candidate key
+      ansible.builtin.file:
+        path: "{{ tls_dir }}/key.candidate"
+        state: absent
+
+# The host only ever uses the key that is in Parameter Store.
+- name: Read the private key from Parameter Store
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - get-parameter
+      - --name
+      - "{{ tls_key_parameter }}"
+      - --with-decryption
+      - --query
+      - Parameter.Value
+      - --output
+      - text
+  register: tls_key_value
+  changed_when: false
+  no_log: true
+
+- name: Install the private key
+  ansible.builtin.copy:
+    content: "{{ tls_key_value.stdout }}\n"
+    dest: "{{ tls_dir }}/key.pem"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Reload caddy
+
+# This prints the public half, which is not a secret.
+- name: Derive the public key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - pkey
+      - -in
+      - "{{ tls_dir }}/key.pem"
+      - -pubout
+  register: tls_key_public
+  changed_when: false
+
+# ------------------------------------------------------ the signing request
+
+- name: Check whether a signing request exists in Parameter Store
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - get-parameter
+      - --name
+      - "{{ tls_csr_parameter }}"
+      - --query
+      - Parameter.Name
+      - --output
+      - text
+  register: tls_csr_check
+  changed_when: false
+  failed_when:
+    - tls_csr_check.rc != 0
+    - "'ParameterNotFound' not in tls_csr_check.stderr"
+
+- name: Create and store a signing request
+  when: tls_csr_check.rc != 0
+  block:
+    - name: Create a signing request for the apex and the wildcard
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -new
+          - -key
+          - "{{ tls_dir }}/key.pem"
+          - -subj
+          - "/CN={{ tls_common_name }}"
+          - -addext
+          - "subjectAltName={{ tls_subject_alt_name }}"
+          - -out
+          - "{{ tls_dir }}/request.csr"
+      changed_when: true
+
+    - name: Store the signing request
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ssm
+          - put-parameter
+          - --name
+          - "{{ tls_csr_parameter }}"
+          - --description
+          - Signing request for the origin certificate. Paste it into Cloudflare Origin CA.
+          - --type
+          - String
+          - --value
+          - "file://{{ tls_dir }}/request.csr"
+          - --no-overwrite
+      register: tls_csr_store
+      changed_when: tls_csr_store.rc == 0
+      failed_when:
+        - tls_csr_store.rc != 0
+        - "'ParameterAlreadyExists' not in tls_csr_store.stderr"
+
+# ---------------------------------------------------------- the certificate
+
+- name: Look for an issued certificate in Parameter Store
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - get-parameter
+      - --name
+      - "{{ tls_cert_parameter }}"
+      - --query
+      - Parameter.Value
+      - --output
+      - text
+  register: tls_cert_lookup
+  changed_when: false
+  failed_when:
+    - tls_cert_lookup.rc != 0
+    - "'ParameterNotFound' not in tls_cert_lookup.stderr"
+
+# A certificate that does not belong to this key would stop Caddy from
+# starting, so a wrong paste must never be installed. The command prints the
+# certificate's public key and exits non-zero if it has expired.
+- name: Check the issued certificate against the key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -noout
+      - -pubkey
+      - -checkend
+      - "0"
+    stdin: "{{ tls_cert_lookup.stdout }}"
+  register: tls_issued_check
+  changed_when: false
+  failed_when: false
+  when: tls_cert_lookup.rc == 0
+
+- name: Decide whether the issued certificate can be used
+  ansible.builtin.set_fact:
+    tls_use_issued: "{{ (tls_issued_check.rc | default(1)) == 0 and tls_key_public.stdout in (tls_issued_check.stdout | default('')) }}"
+
+- name: Say so when the stored certificate cannot be used
+  ansible.builtin.debug:
+    msg: >-
+      The certificate in {{ tls_cert_parameter }} has expired or does not
+      belong to the key in {{ tls_key_parameter }}. It was not installed.
+  when:
+    - tls_cert_lookup.rc == 0
+    - not (tls_use_issued | bool)
+
+- name: Install the issued certificate
+  ansible.builtin.copy:
+    content: "{{ tls_cert_lookup.stdout }}\n"
+    dest: "{{ tls_dir }}/cert.pem"
+    owner: root
+    group: root
+    mode: "0644"
+  when: tls_use_issued | bool
+  notify: Reload caddy
+
+- name: Serve a self-signed certificate until one is issued
+  when: not (tls_use_issued | bool)
+  block:
+    # Usable means: it exists, it belongs to the key, and it has more than
+    # a week left. Anything else gets replaced.
+    - name: Check whether the certificate on disk is usable
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ tls_dir }}/cert.pem"
+          - -noout
+          - -pubkey
+          - -checkend
+          - "604800"
+      register: tls_current_check
+      changed_when: false
+      failed_when: false
+
+    - name: Create a thirty-day self-signed certificate
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -new
+          - -key
+          - "{{ tls_dir }}/key.pem"
+          - -days
+          - "30"
+          - -subj
+          - "/CN={{ tls_common_name }}"
+          - -addext
+          - "subjectAltName={{ tls_subject_alt_name }}"
+          - -out
+          - "{{ tls_dir }}/cert.pem"
+      changed_when: true
+      when: tls_current_check.rc != 0 or tls_key_public.stdout not in tls_current_check.stdout
+      notify: Reload caddy

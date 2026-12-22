@@ -1,0 +1,8 @@
+---
+# Amazon Linux 2023 packages Docker but not Compose, so Compose is installed
+# as the release binary for linux aarch64, pinned and checked.
+#
+# To upgrade, take the version and the sha256 of docker-compose-linux-aarch64
+# from https://github.com/docker/compose/releases and change both together.
+docker_compose_version: "5.8.1"
+docker_compose_sha256: e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce

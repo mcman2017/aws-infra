@@ -1,0 +1,31 @@
+---
+# The whole configuration of the web host.
+#
+# ansible-pull clones this repository on the host and applies this playbook
+# to localhost, as root. That happens on first boot (terraform/first-boot.sh.tftpl),
+# every thirty minutes when main has changed (roles/converge), and on demand
+# through the Systems Manager document theclamlife-converge.
+#
+# The host runs the ansible-core that Amazon Linux 2023 packages, so
+# everything here uses built-in modules only. No collections to install.
+#
+# Every role is safe to run again. A second run with nothing changed should
+# report no changes.
+
+- name: Converge the web host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    AWS_DEFAULT_REGION: "{{ aws_region }}"
+  vars:
+    aws_region: us-east-1
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  roles:
+    - role: base
+    - role: docker
+    - role: tls
+    - role: site
+    - role: caddy
+    - role: selfcheck
+    - role: converge

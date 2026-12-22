@@ -1,0 +1,130 @@
+# Caddy is the only thing listening on this host, and it serves only
+# Cloudflare. Three hosts are answered: the apex (live), www (a redirect) and
+# next (preview). Any other name under the domain is cut off without a reply.
+#
+# Paths in this file are the same on the host and inside the container,
+# because /etc/caddy and /srv/site are mounted unchanged (compose.yaml).
+
+{
+	# The certificate is a file that the tls role installs, so there is
+	# nothing to obtain or renew. There is no port 80 to redirect from
+	# either: Cloudflare redirects plain HTTP at its edge.
+	auto_https disable_redirects
+
+	# This file is the whole configuration. Do not keep a second, saved copy.
+	persist_config off
+
+	servers {
+		# Cloudflare connects over TCP and only TCP 443 is open, so HTTP/3
+		# would be advertised and never used.
+		protocols h1 h2
+	}
+}
+
+# Cloudflare proves itself on every connection with a client certificate
+# (Authenticated Origin Pulls). Without one the handshake fails before any
+# HTTP is spoken, so a scanner that finds this address gets nothing, even
+# from inside Cloudflare's own address ranges.
+#
+# The CA file is Cloudflare's public certificate, committed next to this file:
+#   source       https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem
+#   retrieved    2026-12-21
+#   SHA-256      9A:1A:C2:B4:BE:15:F9:F2:7E:EE:20:A7:34:CB:A4:E9:89:8F:61:00:1B:3B:D7:C8:4B:69:B5:6A:3E:25:A2:B9
+#   valid until  2029-11-01
+# It is shared by every Cloudflare customer. It proves "this is Cloudflare",
+# not "this is my Cloudflare account".
+(origin_tls) {
+	tls /etc/caddy/tls/cert.pem /etc/caddy/tls/key.pem {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/authenticated_origin_pull_ca.pem
+		}
+	}
+}
+
+# The site has no inline script or style and loads nothing from another
+# origin, so the policy can start from "nothing" and allow only its own files.
+# HSTS covers one year for this host only: no includeSubDomains and no
+# preload, because those are promises about names I may want to use
+# differently later, and preload is hard to take back.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), browsing-topics=()"
+	}
+}
+
+# One channel of the site. The argument is the channel name, live or preview,
+# which is also the name of the symbolic link under /srv/site.
+(channel) {
+	import security_headers
+	encode zstd gzip
+
+	# Written by site-sync on this host, not part of the release. It says
+	# which commit this channel serves, so it must never be cached.
+	handle /deploy.json {
+		root * /srv/site/meta/{args[0]}
+		header Cache-Control "no-store"
+		file_server
+	}
+
+	handle {
+		root * /srv/site/{args[0]}
+
+		# Files under /assets/ have a content hash in their name. A changed
+		# file is a new URL, so the old one can be cached for good.
+		@fingerprinted path /assets/*
+		header @fingerprinted Cache-Control "public, max-age=31536000, immutable"
+
+		# Everything else keeps its URL between releases, so browsers must
+		# ask each time. The answer is usually a short "not modified".
+		@pages not path /assets/*
+		header @pages Cache-Control "no-cache"
+
+		file_server
+	}
+
+	# Error routes are a separate chain, so the headers are set again here
+	# rather than trusting whatever the first chain left behind.
+	handle_errors 404 {
+		import security_headers
+		root * /srv/site/{args[0]}
+		header Cache-Control "no-cache"
+		rewrite * /404.html
+		file_server
+	}
+
+	handle_errors {
+		import security_headers
+		header Cache-Control "no-store"
+		respond "{err.status_code} {err.status_text}"
+	}
+}
+
+theclamlife.com {
+	import origin_tls
+	import channel live
+}
+
+www.theclamlife.com {
+	import origin_tls
+	import security_headers
+	redir https://theclamlife.com{uri} permanent
+}
+
+# The preview is public but should not be found: no indexing, no following.
+next.theclamlife.com {
+	import origin_tls
+	header X-Robots-Tag "noindex, nofollow"
+	import channel preview
+}
+
+# The certificate covers every name under the domain. Names with no site
+# behind them get a closed connection, not a default page.
+*.theclamlife.com {
+	import origin_tls
+	abort
+}

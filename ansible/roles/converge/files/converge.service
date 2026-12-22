@@ -1,0 +1,9 @@
+# Installed by Ansible (roles/converge).
+[Unit]
+Description=Apply the infrastructure repository to this host when it has changed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/converge --if-changed

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# First boot of a theclamlife web host. Runs once, as root, from cloud-init.
+# Output goes to /var/log/cloud-init-output.log.
+#
+# The order is the point of this file:
+#   1. install just enough to run Ansible
+#   2. converge from Git: packages, Docker, TLS, Caddy, the site itself
+#   3. prove that Caddy answers locally
+#   4. only then take the Elastic IP and tell the Auto Scaling group that
+#      this instance is in service
+#
+# If any step fails the script stops, the address stays where it was and
+# nothing is reported. The launch hook then times out, the group terminates
+# this instance and tries again. A host that cannot serve never gets traffic,
+# and the half hour before the timeout is there for someone to log in and
+# read the log.
+set -euo pipefail
+
+# The values only Terraform knows. templatefile() fills in this block. The
+# rest of the script is plain shell and writes its variables without braces,
+# so Terraform leaves them alone.
+# shellcheck disable=SC2154
+{
+  REGION="${region}"
+  GROUP_NAME="${group_name}"
+  LIFECYCLE_HOOK="${lifecycle_hook}"
+  EIP_ALLOCATION_ID="${eip_allocation_id}"
+  REPO_URL="${repo_url}"
+  REPO_BRANCH="${repo_branch}"
+}
+
+export HOME=/root
+export AWS_DEFAULT_REGION="$REGION"
+export ANSIBLE_NOCOLOR=1
+
+echo "first-boot: installing Ansible"
+dnf -y install ansible-core git jq awscli-2
+
+echo "first-boot: recording what this instance is"
+token=$(curl -fsS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 300" http://169.254.169.254/latest/api/token)
+identity=$(curl -fsS -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/dynamic/instance-identity/document)
+INSTANCE_ID=$(jq -er .instanceId <<<"$identity")
+LAUNCHED_AT=$(jq -er .pendingTime <<<"$identity")
+
+# The few facts the scripts on this host need and Git cannot know.
+install -d -m 0755 /etc/theclamlife
+cat >/etc/theclamlife/host.env <<EOF
+AWS_REGION=$REGION
+AWS_DEFAULT_REGION=$REGION
+INSTANCE_ID=$INSTANCE_ID
+INSTANCE_LAUNCHED_AT=$LAUNCHED_AT
+GROUP_NAME=$GROUP_NAME
+REPO_URL=$REPO_URL
+REPO_BRANCH=$REPO_BRANCH
+EOF
+chmod 0644 /etc/theclamlife/host.env
+
+echo "first-boot: converging from $REPO_URL ($REPO_BRANCH)"
+ansible-pull \
+  --url "$REPO_URL" \
+  --checkout "$REPO_BRANCH" \
+  --directory /var/lib/ansible-pull \
+  --inventory localhost, \
+  --clean \
+  ansible/local.yml
+
+echo "first-boot: checking that Caddy answers on 443"
+ready=no
+for _ in $(seq 1 30); do
+  if /usr/local/sbin/selfcheck --probe; then
+    ready=yes
+    break
+  fi
+  sleep 2
+done
+if [[ "$ready" != yes ]]; then
+  echo "first-boot: Caddy does not answer; leaving the address where it is" >&2
+  exit 1
+fi
+
+echo "first-boot: taking the Elastic IP"
+aws ec2 associate-address \
+  --instance-id "$INSTANCE_ID" \
+  --allocation-id "$EIP_ALLOCATION_ID" \
+  --allow-reassociation
+
+# The public address of this instance has just changed underneath it, so the
+# first call after the switch can fail. Try a few times before giving up.
+echo "first-boot: reporting ready"
+for _ in $(seq 1 6); do
+  if aws autoscaling complete-lifecycle-action \
+    --auto-scaling-group-name "$GROUP_NAME" \
+    --lifecycle-hook-name "$LIFECYCLE_HOOK" \
+    --instance-id "$INSTANCE_ID" \
+    --lifecycle-action-result CONTINUE; then
+    echo "first-boot: in service"
+    exit 0
+  fi
+  sleep 10
+done
+
+echo "first-boot: could not report ready" >&2
+exit 1

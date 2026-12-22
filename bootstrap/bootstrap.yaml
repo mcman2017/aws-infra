@@ -1,12 +1,27 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   theclamlife bootstrap. The few long-lived things that must exist before
-  GitHub Actions can run Terraform: GitHub OIDC trust, four CI roles, a
+  GitHub Actions can run Terraform: GitHub OIDC trust, the CI roles, a
   permissions boundary, the state and artifact buckets, and a cost budget.
 
 # This stack is created once, by hand, from the console or CloudShell.
 # Everything else in the account is created by Terraform through the roles
 # defined here, so this file is the complete list of what CI is allowed to do.
+#
+# The host serves more than one site (sites.yml). The infrastructure
+# repository has a plan role and an apply role. Every site repository has a
+# pair of its own, preview and promote, and each pair is fenced to that
+# site's key: its releases under releases/<key>/ and its two channel
+# parameters under /theclamlife/sites/<key>/. One site's workflows cannot
+# replace or publish another site's pages.
+#
+#   site key      repository         roles
+#   theclamlife   theclamlife.com    theclamlife-gha-site-preview, -site-promote
+#   bluesail      nyc-blue-sail.com  theclamlife-gha-bluesail-preview, -bluesail-promote
+#
+# CloudFormation has no loop, so the two pairs are written out in full. They
+# differ only in the site key and in the repository they trust. A third site
+# is a third pair here and a third entry in sites.yml.
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -16,6 +31,7 @@ Metadata:
         Parameters:
           - InfraRepoSubject
           - SiteRepoSubject
+          - BlueSailRepoSubject
           - CreateOidcProvider
       - Label:
           default: Cost alerts
@@ -25,7 +41,9 @@ Metadata:
       InfraRepoSubject:
         default: Infrastructure repository subject
       SiteRepoSubject:
-        default: Site repository subject
+        default: theclamlife.com repository subject
+      BlueSailRepoSubject:
+        default: nyc-blue-sail.com repository subject
       CreateOidcProvider:
         default: Create the GitHub OIDC provider
       AlertEmail:
@@ -48,7 +66,20 @@ Parameters:
     Default: repo:mcman2017@29254785/theclamlife.com@1506404760
     AllowedPattern: ^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$
     ConstraintDescription: Must look like repo:OWNER@OWNER-ID/REPO@REPO-ID (or repo:OWNER/REPO for a repository created before 15 July 2026).
-    Description: Start of the OIDC subject GitHub issues to the site repository. Same format as above.
+    Description: >-
+      Start of the OIDC subject GitHub issues to the repository of
+      theclamlife.com (site key theclamlife). Same format as above.
+
+  BlueSailRepoSubject:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$
+    ConstraintDescription: Leave empty, or enter repo:OWNER@OWNER-ID/REPO@REPO-ID (or repo:OWNER/REPO for a repository created before 15 July 2026).
+    Description: >-
+      Start of the OIDC subject GitHub issues to the repository of
+      nyc-blue-sail.com (site key bluesail). Same format as above. Leave empty
+      until that repository exists: its two roles are created only when this
+      is set, so no role exists before there is a repository for it to trust.
 
   CreateOidcProvider:
     Type: String
@@ -76,6 +107,7 @@ Rules:
 Conditions:
   CreateProvider: !Equals [!Ref CreateOidcProvider, "true"]
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+  HasBlueSailRepo: !Not [!Equals [!Ref BlueSailRepoSubject, ""]]
 
 Resources:
   # ---------------------------------------------------------------- identity
@@ -219,8 +251,10 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-*
                   - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/theclamlife-*
-              # The site path only. The TLS key lives under /theclamlife/tls/
-              # and no CI role is given any access to that path.
+              # The paths Terraform manages: the sites' channel pointers
+              # and the host's own settings. The TLS keys live under
+              # /theclamlife/tls/ and no CI role is given any access to
+              # that path.
               - Sid: ReadSiteParametersAndDocuments
                 Effect: Allow
                 Action:
@@ -231,7 +265,8 @@ Resources:
                   - ssm:DescribeDocumentPermission
                   - ssm:GetDocument
                 Resource:
-                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/*
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/host/*
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-*
 
   ApplyRole:
@@ -297,7 +332,8 @@ Resources:
                 Effect: Allow
                 Action: ssm:*
                 Resource:
-                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/*
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/host/*
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-*
               - Sid: SystemsManagerCallsWithoutAResource
                 Effect: Allow
@@ -391,11 +427,14 @@ Resources:
                   - !Ref PermissionsBoundary
 
   # ------------------------------------------------------------------ site CI
+  # theclamlife.com, site key theclamlife. These two roles keep the names
+  # they had when this was the only site, because the repository's secrets
+  # hold their ARNs.
   SitePreviewRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: theclamlife-gha-site-preview
-      Description: Publishes a site release and points the preview channel at it.
+      Description: Publishes a release of theclamlife.com and points its preview channel at it.
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -416,26 +455,27 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              # A release may be written once. The upload must carry
-              # If-None-Match, so S3 refuses to replace an existing archive
-              # and what a commit hash points at can never change.
+              # A release may be written once, and only under this site's
+              # prefix. The upload must carry If-None-Match, so S3 refuses
+              # to replace an existing archive and what a commit hash points
+              # at can never change.
               - Sid: UploadAReleaseOnce
                 Effect: Allow
                 Action: s3:PutObject
-                Resource: !Sub ${ArtifactBucket.Arn}/releases/*
+                Resource: !Sub ${ArtifactBucket.Arn}/releases/theclamlife/*
                 Condition:
                   "Null":
                     s3:if-none-match: "false"
               - Sid: MoveThePreviewPointer
                 Effect: Allow
                 Action: ssm:PutParameter
-                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/preview
-              - Sid: ReadSiteParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/theclamlife/preview
+              - Sid: ReadItsOwnPointers
                 Effect: Allow
                 Action:
                   - ssm:GetParameter
                   - ssm:GetParameters
-                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/theclamlife/*
               - Sid: FindTheHostAndFollowTheCommand
                 Effect: Allow
                 Action:
@@ -445,6 +485,8 @@ Resources:
                 Resource: "*"
               # One document that takes no parameters, on one tagged host.
               # This role cannot run a shell command of its own choosing.
+              # The document brings every site in line with its pointers,
+              # which changes nothing for a site whose pointers did not move.
               - Sid: RunTheSyncDocument
                 Effect: Allow
                 Action: ssm:SendCommand
@@ -462,7 +504,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: theclamlife-gha-site-promote
-      Description: Points the live channel at a release that already exists.
+      Description: Points the live channel of theclamlife.com at a release that already exists.
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -486,18 +528,152 @@ Resources:
               - Sid: MoveTheLivePointer
                 Effect: Allow
                 Action: ssm:PutParameter
-                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/live
-              - Sid: ReadSiteParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/theclamlife/live
+              - Sid: ReadItsOwnPointers
                 Effect: Allow
                 Action:
                   - ssm:GetParameter
                   - ssm:GetParameters
-                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/theclamlife/*
               # Read only, to check the archive exists before pointing at it.
               - Sid: CheckTheReleaseExists
                 Effect: Allow
                 Action: s3:GetObject
-                Resource: !Sub ${ArtifactBucket.Arn}/releases/*
+                Resource: !Sub ${ArtifactBucket.Arn}/releases/theclamlife/*
+              - Sid: FindTheHostAndFollowTheCommand
+                Effect: Allow
+                Action:
+                  - ssm:DescribeInstanceInformation
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                Resource: "*"
+              - Sid: RunTheSyncDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-site-sync
+              - Sid: OnlyOnTheWebHost
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Project: theclamlife
+                    ssm:resourceTag/Role: web
+
+  # nyc-blue-sail.com, site key bluesail. The same pair, fenced to the other
+  # key, and created only once the repository's subject is known.
+  BlueSailPreviewRole:
+    Type: AWS::IAM::Role
+    Condition: HasBlueSailRepo
+    Properties:
+      RoleName: theclamlife-gha-bluesail-preview
+      Description: Publishes a release of nyc-blue-sail.com and points its preview channel at it.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Sub ${BlueSailRepoSubject}:ref:refs/heads/main
+      Policies:
+        - PolicyName: site-preview
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # A release may be written once, and only under this site's
+              # prefix. The upload must carry If-None-Match, so S3 refuses
+              # to replace an existing archive and what a commit hash points
+              # at can never change.
+              - Sid: UploadAReleaseOnce
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${ArtifactBucket.Arn}/releases/bluesail/*
+                Condition:
+                  "Null":
+                    s3:if-none-match: "false"
+              - Sid: MoveThePreviewPointer
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/bluesail/preview
+              - Sid: ReadItsOwnPointers
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/bluesail/*
+              - Sid: FindTheHostAndFollowTheCommand
+                Effect: Allow
+                Action:
+                  - ssm:DescribeInstanceInformation
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                Resource: "*"
+              # One document that takes no parameters, on one tagged host.
+              # This role cannot run a shell command of its own choosing.
+              # The document brings every site in line with its pointers,
+              # which changes nothing for a site whose pointers did not move.
+              - Sid: RunTheSyncDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-site-sync
+              - Sid: OnlyOnTheWebHost
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Project: theclamlife
+                    ssm:resourceTag/Role: web
+
+  BlueSailPromoteRole:
+    Type: AWS::IAM::Role
+    Condition: HasBlueSailRepo
+    Properties:
+      RoleName: theclamlife-gha-bluesail-promote
+      Description: Points the live channel of nyc-blue-sail.com at a release that already exists.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Sub ${BlueSailRepoSubject}:environment:live
+      Policies:
+        - PolicyName: site-promote
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: MoveTheLivePointer
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/bluesail/live
+              - Sid: ReadItsOwnPointers
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/sites/bluesail/*
+              # Read only, to check the archive exists before pointing at it.
+              - Sid: CheckTheReleaseExists
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${ArtifactBucket.Arn}/releases/bluesail/*
               - Sid: FindTheHostAndFollowTheCommand
                 Effect: Allow
                 Action:
@@ -665,14 +841,22 @@ Outputs:
     Description: GitHub secret AWS_ROLE_ARN_APPLY in the infrastructure repository.
     Value: !GetAtt ApplyRole.Arn
   SitePreviewRoleArn:
-    Description: GitHub secret AWS_ROLE_ARN_PREVIEW in the site repository.
+    Description: GitHub secret AWS_ROLE_ARN_PREVIEW in the repository of theclamlife.com.
     Value: !GetAtt SitePreviewRole.Arn
   SitePromoteRoleArn:
-    Description: GitHub secret AWS_ROLE_ARN_PROMOTE in the site repository.
+    Description: GitHub secret AWS_ROLE_ARN_PROMOTE in the repository of theclamlife.com.
     Value: !GetAtt SitePromoteRole.Arn
+  BlueSailPreviewRoleArn:
+    Condition: HasBlueSailRepo
+    Description: GitHub secret AWS_ROLE_ARN_PREVIEW in the repository of nyc-blue-sail.com.
+    Value: !GetAtt BlueSailPreviewRole.Arn
+  BlueSailPromoteRoleArn:
+    Condition: HasBlueSailRepo
+    Description: GitHub secret AWS_ROLE_ARN_PROMOTE in the repository of nyc-blue-sail.com.
+    Value: !GetAtt BlueSailPromoteRole.Arn
   StateBucketName:
     Description: GitHub secret TF_STATE_BUCKET in the infrastructure repository.
     Value: !Ref StateBucket
   ArtifactBucketName:
-    Description: GitHub secret ARTIFACT_BUCKET in both repositories.
+    Description: GitHub secret ARTIFACT_BUCKET in the infrastructure repository and in every site repository.
     Value: !Ref ArtifactBucket

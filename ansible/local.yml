@@ -11,6 +11,10 @@
 #
 # Every role is safe to run again. A second run with nothing changed should
 # report no changes.
+#
+# The host can serve more than one site. Which ones is decided in sites.yml
+# at the top of the repository, the same file Terraform reads. The tls, site,
+# caddy and selfcheck roles each do their work once for every site in it.
 
 - name: Converge the web host
   hosts: localhost
@@ -21,6 +25,9 @@
   vars:
     aws_region: us-east-1
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  vars_files:
+    # Defines "sites": a key and a domain for each site.
+    - ../sites.yml
   roles:
     - role: base
     - role: docker

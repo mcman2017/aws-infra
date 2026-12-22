@@ -1,6 +1,6 @@
 # Installed by Ansible (roles/site).
 [Unit]
-Description=Make /srv/site match the channel parameters
+Description=Make /srv/sites match the channel parameters of every site
 Wants=network-online.target
 After=network-online.target
 

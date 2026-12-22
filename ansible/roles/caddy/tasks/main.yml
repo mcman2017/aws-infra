@@ -1,6 +1,10 @@
 ---
 # Caddy, as one container. The three files this role installs are the whole
-# web server: files/compose.yaml, files/Caddyfile and Cloudflare's client CA.
+# web server: files/compose.yaml, Cloudflare's client CA and the Caddyfile.
+#
+# The Caddyfile is a template, templates/Caddyfile.j2, because it holds one
+# group of site blocks for every site in sites.yml. The lint workflow renders
+# it the same way and has the pinned Caddy image check the result.
 #
 # The configuration directory is mounted into the container as a directory,
 # not file by file. Ansible replaces a file by renaming a new one over it,
@@ -27,8 +31,8 @@
   notify: Reload caddy
 
 - name: Install the Caddyfile
-  ansible.builtin.copy:
-    src: Caddyfile
+  ansible.builtin.template:
+    src: Caddyfile.j2
     dest: /etc/caddy/Caddyfile
     owner: root
     group: root

@@ -1,21 +1,27 @@
 ---
-# The site's files. This role installs the script that fetches releases and
-# switches channels; the content itself comes from the site repository's
+# The sites' files. This role installs the script that fetches releases and
+# switches channels; the content itself comes from each site repository's
 # deploy workflow, never from this repository.
 
-- name: Create the site directories
+- name: Create the directory that holds every site
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: /srv/sites
     state: directory
     owner: root
     group: root
     mode: "0755"
-  loop:
-    - /srv/site
-    - /srv/site/releases
-    - /srv/site/meta
-    - /srv/site/meta/live
-    - /srv/site/meta/preview
+
+# The scripts on this host are shell, so they get the list as JSON and read
+# it with jq. site-sync and selfcheck both use it. A template file, not
+# "copy" with inline content: Ansible may turn inline text that looks like
+# JSON back into data and write it differently from one version to the next.
+- name: Write the list of sites for the scripts on this host
+  ansible.builtin.template:
+    src: sites.json.j2
+    dest: /etc/theclamlife/sites.json
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Install site-sync
   ansible.builtin.copy:
@@ -43,10 +49,10 @@
     enabled: true
     state: started
 
-# A new host must hold the live release before it takes the Elastic IP, so
-# the first sync happens here and a failure stops the play. On a host that
-# is already serving this is a quick no-op.
-- name: Bring both channels up to date
+# A new host must hold every site's live release before it takes the Elastic
+# IP, so the first sync happens here and a failure stops the play. On a host
+# that is already serving this is a quick no-op.
+- name: Bring every site's channels up to date
   ansible.builtin.command:
     cmd: /usr/local/bin/site-sync
   register: site_sync_run

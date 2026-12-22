@@ -4,7 +4,7 @@
 
 resource "aws_security_group" "web" {
   name        = "theclamlife-web"
-  description = "Origin for theclamlife.com. HTTPS from Cloudflare in, HTTPS out."
+  description = "Origin for the sites in sites.yml. HTTPS from Cloudflare in, HTTPS out."
   vpc_id      = aws_vpc.main.id
 
   tags = {

@@ -1,6 +1,7 @@
 # What the host itself may do. The list is short enough to read aloud:
-# be managed by Systems Manager, read its own parameters, create its TLS key
-# once, read releases, take the one Elastic IP, and report to its own group.
+# be managed by Systems Manager, read its own parameters, create each site's
+# TLS key once, read releases, take the one Elastic IP, and report to its own
+# group.
 
 resource "aws_iam_role" "web" {
   name        = "theclamlife-web"
@@ -47,19 +48,23 @@ resource "aws_iam_role_policy" "web" {
         Resource = "${local.ssm_arn}:parameter/theclamlife/*"
       },
       {
-        # The host generates the TLS key and stores it, with the signing
-        # request, so that its replacement finds the same key.
-        Sid    = "CreateTlsKeyAndRequest"
+        # The host generates a TLS key for each site and stores it, with the
+        # signing request, so that its replacement finds the same keys. The
+        # names are spelled out per site: a site that is not in sites.yml
+        # cannot be given a key.
+        Sid    = "CreateTlsKeysAndRequests"
         Effect = "Allow"
         Action = "ssm:PutParameter"
-        Resource = [
-          "${local.ssm_arn}:parameter/theclamlife/tls/key",
-          "${local.ssm_arn}:parameter/theclamlife/tls/csr",
-        ]
+        Resource = flatten([
+          for site in keys(local.sites) : [
+            "${local.ssm_arn}:parameter/theclamlife/tls/${site}/key",
+            "${local.ssm_arn}:parameter/theclamlife/tls/${site}/csr",
+          ]
+        ])
       },
       {
         # Create, never replace. A compromised or confused host cannot swap
-        # the key under a running site. Rotation is a human deleting the
+        # a key under a running site. Rotation is a human deleting the
         # parameters first (docs/runbooks/rebuild.md).
         Sid       = "NeverOverwriteAParameter"
         Effect    = "Deny"

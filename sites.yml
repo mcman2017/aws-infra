@@ -1,0 +1,23 @@
+---
+# The sites this host serves. Terraform, Ansible and the scripts on the host
+# all read this one list, so a new site starts here.
+#
+# The name on the left is the site's key. It becomes part of a release path,
+# a parameter path, a folder on the host and a role's permissions, so it is
+# lower-case letters and digits only, and it never changes:
+#
+#   releases          s3://<artifact bucket>/releases/<key>/<commit>.tar.gz
+#   channel pointers  /theclamlife/sites/<key>/preview and /live
+#   certificate       /theclamlife/tls/<key>/key, /csr and /cert
+#   on the host       /srv/sites/<key>/ and /etc/caddy/tls/<key>/
+#
+# For each domain the host answers the apex (live), www (a redirect to the
+# apex) and next (preview). A site's repository deploys with a pair of roles
+# of its own, defined in bootstrap/bootstrap.yaml, that can write that site's
+# releases and pointers and no other site's.
+
+sites:
+  theclamlife:
+    domain: theclamlife.com
+  bluesail:
+    domain: nyc-blue-sail.com

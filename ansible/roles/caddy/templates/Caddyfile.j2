@@ -1,12 +1,16 @@
+# Written by Ansible from ansible/roles/caddy/templates/Caddyfile.j2 and
+# sites.yml in the infrastructure repository. Do not edit it on the host.
+#
 # Caddy is the only thing listening on this host, and it serves only
-# Cloudflare. Three hosts are answered: the apex (live), www (a redirect) and
-# next (preview). Any other name under the domain is cut off without a reply.
+# Cloudflare. For every site in sites.yml three hosts are answered: the apex
+# (live), www (a redirect) and next (preview). Any other name under a site's
+# domain is cut off without a reply.
 #
 # Paths in this file are the same on the host and inside the container,
-# because /etc/caddy and /srv/site are mounted unchanged (compose.yaml).
+# because /etc/caddy and /srv/sites are mounted unchanged (compose.yaml).
 
 {
-	# The certificate is a file that the tls role installs, so there is
+	# Each certificate is a file that the tls role installs, so there is
 	# nothing to obtain or renew. There is no port 80 to redirect from
 	# either: Cloudflare redirects plain HTTP at its edge.
 	auto_https disable_redirects
@@ -33,8 +37,11 @@
 #   valid until  2029-11-01
 # It is shared by every Cloudflare customer. It proves "this is Cloudflare",
 # not "this is my Cloudflare account".
+#
+# The argument is the site's key in sites.yml. Each site has its own key and
+# certificate, in a folder of that name.
 (origin_tls) {
-	tls /etc/caddy/tls/cert.pem /etc/caddy/tls/key.pem {
+	tls /etc/caddy/tls/{args[0]}/cert.pem /etc/caddy/tls/{args[0]}/key.pem {
 		client_auth {
 			mode require_and_verify
 			trust_pool file /etc/caddy/authenticated_origin_pull_ca.pem
@@ -42,8 +49,9 @@
 	}
 }
 
-# The site has no inline script or style and loads nothing from another
-# origin, so the policy can start from "nothing" and allow only its own files.
+# The sites have no inline script or style and load nothing from another
+# origin, so the policy can start from "nothing" and allow only a site's own
+# files. A site that needs more does not belong behind this snippet.
 # HSTS covers one year for this host only: no includeSubDomains and no
 # preload, because those are promises about names I may want to use
 # differently later, and preload is hard to take back.
@@ -57,8 +65,9 @@
 	}
 }
 
-# One channel of the site. The argument is the channel name, live or preview,
-# which is also the name of the symbolic link under /srv/site.
+# One channel of one site. The arguments are the site's key and the channel
+# name, live or preview, which is also the name of the symbolic link under
+# /srv/sites/<site>.
 (channel) {
 	import security_headers
 	encode zstd gzip
@@ -66,13 +75,13 @@
 	# Written by site-sync on this host, not part of the release. It says
 	# which commit this channel serves, so it must never be cached.
 	handle /deploy.json {
-		root * /srv/site/meta/{args[0]}
+		root * /srv/sites/{args[0]}/meta/{args[1]}
 		header Cache-Control "no-store"
 		file_server
 	}
 
 	handle {
-		root * /srv/site/{args[0]}
+		root * /srv/sites/{args[0]}/{args[1]}
 
 		# Files under /assets/ have a content hash in their name. A changed
 		# file is a new URL, so the old one can be cached for good.
@@ -91,7 +100,7 @@
 	# rather than trusting whatever the first chain left behind.
 	handle_errors 404 {
 		import security_headers
-		root * /srv/site/{args[0]}
+		root * /srv/sites/{args[0]}/{args[1]}
 		header Cache-Control "no-cache"
 		rewrite * /404.html
 		file_server
@@ -104,27 +113,33 @@
 	}
 }
 
-theclamlife.com {
-	import origin_tls
-	import channel live
+{% for key, site in sites | dictsort %}
+# ---------------------------------------------------------------------------
+# {{ site.domain }} (site key: {{ key }})
+
+{{ site.domain }} {
+	import origin_tls {{ key }}
+	import channel {{ key }} live
 }
 
-www.theclamlife.com {
-	import origin_tls
+www.{{ site.domain }} {
+	import origin_tls {{ key }}
 	import security_headers
-	redir https://theclamlife.com{uri} permanent
+	redir https://{{ site.domain }}{uri} permanent
 }
 
 # The preview is public but should not be found: no indexing, no following.
-next.theclamlife.com {
-	import origin_tls
+next.{{ site.domain }} {
+	import origin_tls {{ key }}
 	header X-Robots-Tag "noindex, nofollow"
-	import channel preview
+	import channel {{ key }} preview
 }
 
 # The certificate covers every name under the domain. Names with no site
 # behind them get a closed connection, not a default page.
-*.theclamlife.com {
-	import origin_tls
+*.{{ site.domain }} {
+	import origin_tls {{ key }}
 	abort
 }
+
+{% endfor %}

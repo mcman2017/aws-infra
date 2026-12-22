@@ -16,12 +16,12 @@ services:
     ports:
       - "443:443/tcp"
 
-    # Same paths inside and outside, both read-only. /srv/site is mounted
-    # whole so that the channel links, which point at sibling folders,
-    # resolve inside the container too.
+    # Same paths inside and outside, both read-only. /srv/sites is mounted
+    # whole so that each site's channel links, which point at sibling
+    # folders, resolve inside the container too.
     volumes:
       - /etc/caddy:/etc/caddy:ro
-      - /srv/site:/srv/site:ro
+      - /srv/sites:/srv/sites:ro
 
     # The container cannot change itself. What Caddy wants to write goes to
     # memory and is not needed after a restart: certificates are files.

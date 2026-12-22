@@ -8,7 +8,7 @@
 # of two scripts runs, never what the script does:
 #
 #   theclamlife-converge    apply the main branch of this repository now
-#   theclamlife-site-sync   make the site match the channel parameters
+#   theclamlife-site-sync   make every site match its channel parameters
 #
 # The host is found by its tags, and only instances whose agent is online
 # are asked. During a replacement that can be two instances; both are asked

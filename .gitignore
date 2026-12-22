@@ -1,0 +1,30 @@
+# Terraform: downloaded providers, and anything that could hold state or a
+# plan. State lives in S3 and must never be committed. The lock file
+# (.terraform.lock.hcl) is committed on purpose.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+
+# Variable files are where account-specific values end up. The one reviewed
+# exception is Cloudflare's public address list.
+*.tfvars
+*.tfvars.json
+!terraform/cloudflare.auto.tfvars
+
+# Keys and certificates do not belong in Git. The one exception is
+# Cloudflare's public client CA.
+*.pem
+*.key
+*.csr
+!ansible/roles/caddy/files/authenticated_origin_pull_ca.pem
+
+# Linter caches and editor leftovers
+.ansible/
+.cache/
+__pycache__/
+*.retry
+.DS_Store

@@ -1,0 +1,678 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  theclamlife bootstrap. The few long-lived things that must exist before
+  GitHub Actions can run Terraform: GitHub OIDC trust, four CI roles, a
+  permissions boundary, the state and artifact buckets, and a cost budget.
+
+# This stack is created once, by hand, from the console or CloudShell.
+# Everything else in the account is created by Terraform through the roles
+# defined here, so this file is the complete list of what CI is allowed to do.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: GitHub trust
+        Parameters:
+          - InfraRepoSubject
+          - SiteRepoSubject
+          - CreateOidcProvider
+      - Label:
+          default: Cost alerts
+        Parameters:
+          - AlertEmail
+    ParameterLabels:
+      InfraRepoSubject:
+        default: Infrastructure repository subject
+      SiteRepoSubject:
+        default: Site repository subject
+      CreateOidcProvider:
+        default: Create the GitHub OIDC provider
+      AlertEmail:
+        default: Budget alert email
+
+Parameters:
+  InfraRepoSubject:
+    Type: String
+    Default: repo:mcman2017@29254785/aws-infra@1506405714
+    AllowedPattern: ^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$
+    ConstraintDescription: Must look like repo:OWNER@OWNER-ID/REPO@REPO-ID (or repo:OWNER/REPO for a repository created before 15 July 2026).
+    Description: >-
+      Start of the OIDC subject GitHub issues to the infrastructure repository.
+      Repositories created after 15 July 2026 get the form
+      repo:OWNER@OWNER-ID/REPO@REPO-ID. The numbers are GitHub's public numeric
+      IDs; they stay the same when a name changes hands, which is the point.
+
+  SiteRepoSubject:
+    Type: String
+    Default: repo:mcman2017@29254785/theclamlife.com@1506404760
+    AllowedPattern: ^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$
+    ConstraintDescription: Must look like repo:OWNER@OWNER-ID/REPO@REPO-ID (or repo:OWNER/REPO for a repository created before 15 July 2026).
+    Description: Start of the OIDC subject GitHub issues to the site repository. Same format as above.
+
+  CreateOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: >-
+      An account can hold one identity provider per issuer URL. Choose false
+      only if this account already trusts token.actions.githubusercontent.com.
+
+  AlertEmail:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^[^@\s]+@[^@\s]+\.[^@\s]+$
+    ConstraintDescription: Leave empty or enter one email address.
+    Description: Where budget alerts go. Leave empty to create the budget without alerts.
+
+Rules:
+  NorthVirginiaOnly:
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
+        AssertDescription: Create this stack in us-east-1. The Terraform configuration assumes that region.
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOidcProvider, "true"]
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- identity
+  # GitHub signs a short-lived token for each workflow job. AWS checks the
+  # signature and the claims below, then hands out one hour of credentials.
+  # Nothing long-lived is stored in GitHub.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # The most any role created by Terraform can ever do, whatever policy it is
+  # given. The apply role may only create roles that carry this boundary, so a
+  # mistake or a malicious change in the Terraform code cannot mint an admin.
+  PermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: theclamlife-boundary
+      Description: Ceiling for every role that Terraform creates for theclamlife.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # What the Systems Manager agent needs to register the instance,
+          # receive commands and report back: the action list of the managed
+          # policy AmazonSSMManagedInstanceCore, without its parameter actions.
+          # Not ssm:*, which would include sending commands to other machines.
+          - Sid: BeAManagedInstance
+            Effect: Allow
+            Action:
+              - ssm:DescribeAssociation
+              - ssm:DescribeDocument
+              - ssm:GetDeployablePatchSnapshotForInstance
+              - ssm:GetDocument
+              - ssm:GetManifest
+              - ssm:ListAssociations
+              - ssm:ListInstanceAssociations
+              - ssm:PutComplianceItems
+              - ssm:PutConfigurePackageResult
+              - ssm:PutInventory
+              - ssm:UpdateAssociationStatus
+              - ssm:UpdateInstanceAssociationStatus
+              - ssm:UpdateInstanceInformation
+              - ssmmessages:*
+              - ec2messages:*
+            Resource: "*"
+          # The managed policy lets an instance read every parameter in the
+          # account. The ceiling is the project's own path.
+          - Sid: ParametersOnlyUnderTheProjectPath
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+              - ssm:PutParameter
+            Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/*
+          - Sid: ParameterEncryption
+            Effect: Allow
+            Action:
+              - kms:Decrypt
+              - kms:Encrypt
+              - kms:GenerateDataKey
+            Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+          - Sid: ReadReleases
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub ${ArtifactBucket.Arn}/releases/*
+          - Sid: AddressAndGroupSelfService
+            Effect: Allow
+            Action:
+              - ec2:AssociateAddress
+              - autoscaling:SetInstanceHealth
+              - autoscaling:CompleteLifecycleAction
+            Resource: "*"
+
+  # ------------------------------------------------------- infrastructure CI
+  PlanRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: theclamlife-gha-plan
+      Description: terraform plan from the infrastructure repository. Reads what Terraform manages; changes nothing but the state lock.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                # Pull requests from branches of this repository, and main.
+                "token.actions.githubusercontent.com:sub":
+                  - !Sub ${InfraRepoSubject}:pull_request
+                  - !Sub ${InfraRepoSubject}:ref:refs/heads/main
+      Policies:
+        - PolicyName: plan
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: FindTheState
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt StateBucket.Arn
+              - Sid: ReadTheState
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${StateBucket.Arn}/*
+              # A plan takes the lock so that it never reads state halfway
+              # through an apply. The lock is an object next to the state.
+              - Sid: HoldTheStateLock
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub ${StateBucket.Arn}/*.tflock
+              - Sid: DescribeWhatTerraformManages
+                Effect: Allow
+                Action:
+                  - ec2:Describe*
+                  - autoscaling:Describe*
+                  - ssm:DescribeParameters
+                Resource: "*"
+              - Sid: ReadProjectIam
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListInstanceProfilesForRole
+                  - iam:GetInstanceProfile
+                Resource:
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-*
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/theclamlife-*
+              # The site path only. The TLS key lives under /theclamlife/tls/
+              # and no CI role is given any access to that path.
+              - Sid: ReadSiteParametersAndDocuments
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:ListTagsForResource
+                  - ssm:DescribeDocument
+                  - ssm:DescribeDocumentPermission
+                  - ssm:GetDocument
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-*
+
+  ApplyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: theclamlife-gha-apply
+      Description: terraform apply from the production environment of the infrastructure repository.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                # Only a job that runs in the production environment, which
+                # is where the approval rule lives.
+                "token.actions.githubusercontent.com:sub": !Sub ${InfraRepoSubject}:environment:production
+      Policies:
+        - PolicyName: apply
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: FindTheState
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt StateBucket.Arn
+              - Sid: ReadAndWriteTheState
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub ${StateBucket.Arn}/*
+              - Sid: ReleaseTheStateLock
+                Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub ${StateBucket.Arn}/*.tflock
+              # Whole services, one region. A list of sixty actions would be
+              # tighter on paper and wrong the first time the code changes.
+              - Sid: NetworkAndCompute
+                Effect: Allow
+                Action:
+                  - ec2:*
+                  - autoscaling:*
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              # The launch template names the Amazon Linux image by its public
+              # parameter. Whoever attaches that template to a group must be
+              # able to resolve it.
+              - Sid: ResolveTheImageAlias
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*
+              - Sid: SiteParametersAndDocuments
+                Effect: Allow
+                Action: ssm:*
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-*
+              - Sid: SystemsManagerCallsWithoutAResource
+                Effect: Allow
+                Action:
+                  - ssm:DescribeParameters
+                  - ssm:DescribeInstanceInformation
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                Resource: "*"
+              # After an apply the workflow asks the host to converge. The
+              # document half of that permission is in the statement above.
+              - Sid: RunCommandsOnlyOnTheWebHost
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Project: theclamlife
+                    ssm:resourceTag/Role: web
+              - Sid: ReadProjectIam
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListInstanceProfilesForRole
+                  - iam:GetInstanceProfile
+                Resource:
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-*
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/theclamlife-*
+              # Roles may be created and changed only while they carry the
+              # boundary. There is no permission here to set or remove one.
+              - Sid: ManageRolesThatCarryTheBoundary
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-*
+                Condition:
+                  ArnEquals:
+                    iam:PermissionsBoundary: !Ref PermissionsBoundary
+              - Sid: TagProjectRoles
+                Effect: Allow
+                Action:
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-*
+              - Sid: ManageProjectInstanceProfiles
+                Effect: Allow
+                Action:
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:AddRoleToInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                  - iam:TagInstanceProfile
+                  - iam:UntagInstanceProfile
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/theclamlife-*
+              # IfExists because not every call that checks PassRole says
+              # which service the role is for.
+              - Sid: HandProjectRolesToEc2Only
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-*
+                Condition:
+                  StringEqualsIfExists:
+                    iam:PassedToService: ec2.amazonaws.com
+              # The first Auto Scaling group in an account creates this role.
+              - Sid: AutoScalingServiceRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/autoscaling.amazonaws.com/*
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName: autoscaling.amazonaws.com
+              # The CI roles share the theclamlife- prefix with the roles
+              # Terraform manages. Without this the apply role could rewrite
+              # its own policy or the boundary that fences it in.
+              - Sid: NeverTheCiRolesOrTheBoundary
+                Effect: Deny
+                Action: iam:*
+                Resource:
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/theclamlife-gha-*
+                  - !Ref PermissionsBoundary
+
+  # ------------------------------------------------------------------ site CI
+  SitePreviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: theclamlife-gha-site-preview
+      Description: Publishes a site release and points the preview channel at it.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Sub ${SiteRepoSubject}:ref:refs/heads/main
+      Policies:
+        - PolicyName: site-preview
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # A release may be written once. The upload must carry
+              # If-None-Match, so S3 refuses to replace an existing archive
+              # and what a commit hash points at can never change.
+              - Sid: UploadAReleaseOnce
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${ArtifactBucket.Arn}/releases/*
+                Condition:
+                  "Null":
+                    s3:if-none-match: "false"
+              - Sid: MoveThePreviewPointer
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/preview
+              - Sid: ReadSiteParameters
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+              - Sid: FindTheHostAndFollowTheCommand
+                Effect: Allow
+                Action:
+                  - ssm:DescribeInstanceInformation
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                Resource: "*"
+              # One document that takes no parameters, on one tagged host.
+              # This role cannot run a shell command of its own choosing.
+              - Sid: RunTheSyncDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-site-sync
+              - Sid: OnlyOnTheWebHost
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Project: theclamlife
+                    ssm:resourceTag/Role: web
+
+  SitePromoteRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: theclamlife-gha-site-promote
+      Description: Points the live channel at a release that already exists.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Sub ${SiteRepoSubject}:environment:live
+      Policies:
+        - PolicyName: site-promote
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: MoveTheLivePointer
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/live
+              - Sid: ReadSiteParameters
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/theclamlife/site/*
+              # Read only, to check the archive exists before pointing at it.
+              - Sid: CheckTheReleaseExists
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${ArtifactBucket.Arn}/releases/*
+              - Sid: FindTheHostAndFollowTheCommand
+                Effect: Allow
+                Action:
+                  - ssm:DescribeInstanceInformation
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                Resource: "*"
+              - Sid: RunTheSyncDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/theclamlife-site-sync
+              - Sid: OnlyOnTheWebHost
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Project: theclamlife
+                    ssm:resourceTag/Role: web
+
+  # ------------------------------------------------------------------ storage
+  # Both buckets outlive the stack on purpose. Deleting the stack must not
+  # delete the Terraform state or the releases a rebuild depends on. The one
+  # exception is a first create that fails and rolls back: then the empty
+  # buckets go too, so the retry does not trip over their names.
+  StateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub theclamlife-tfstate-${AWS::AccountId}
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          # Ninety days of state history is enough to undo a bad apply. The
+          # lock file leaves a delete marker behind on every run; clear those.
+          - Id: keep-ninety-days-of-state-history
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 90
+            ExpiredObjectDeleteMarker: true
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StateBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt StateBucket.Arn
+              - !Sub ${StateBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub theclamlife-artifacts-${AWS::AccountId}
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          # Current releases never expire: a rebuilt host must be able to
+          # fetch whatever commit the live channel names, however old it is.
+          # Only deleted or replaced versions and failed uploads are cleaned.
+          - Id: clean-up-only-what-is-already-gone
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+            ExpiredObjectDeleteMarker: true
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt ArtifactBucket.Arn
+              - !Sub ${ArtifactBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # --------------------------------------------------------------------- cost
+  # The budget covers the whole account. It has no fixed name because a change
+  # to the alert address replaces the resource, and a fixed name would collide
+  # with itself during that replacement.
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 10
+          Unit: USD
+      NotificationsWithSubscribers: !If
+        - HasAlertEmail
+        - - Notification:
+              NotificationType: ACTUAL
+              ComparisonOperator: GREATER_THAN
+              Threshold: 80
+              ThresholdType: PERCENTAGE
+            Subscribers:
+              - SubscriptionType: EMAIL
+                Address: !Ref AlertEmail
+          - Notification:
+              NotificationType: FORECASTED
+              ComparisonOperator: GREATER_THAN
+              Threshold: 100
+              ThresholdType: PERCENTAGE
+            Subscribers:
+              - SubscriptionType: EMAIL
+                Address: !Ref AlertEmail
+        - !Ref AWS::NoValue
+
+Outputs:
+  PlanRoleArn:
+    Description: GitHub secret AWS_ROLE_ARN_PLAN in the infrastructure repository.
+    Value: !GetAtt PlanRole.Arn
+  ApplyRoleArn:
+    Description: GitHub secret AWS_ROLE_ARN_APPLY in the infrastructure repository.
+    Value: !GetAtt ApplyRole.Arn
+  SitePreviewRoleArn:
+    Description: GitHub secret AWS_ROLE_ARN_PREVIEW in the site repository.
+    Value: !GetAtt SitePreviewRole.Arn
+  SitePromoteRoleArn:
+    Description: GitHub secret AWS_ROLE_ARN_PROMOTE in the site repository.
+    Value: !GetAtt SitePromoteRole.Arn
+  StateBucketName:
+    Description: GitHub secret TF_STATE_BUCKET in the infrastructure repository.
+    Value: !Ref StateBucket
+  ArtifactBucketName:
+    Description: GitHub secret ARTIFACT_BUCKET in both repositories.
+    Value: !Ref ArtifactBucket

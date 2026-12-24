@@ -4,7 +4,7 @@ Status: accepted, December 2026
 
 ## Context
 
-The host was built for one site, theclamlife.com. A second one now needs a home: nyc-blue-sail.com, the site of Blue Sail Technologies. It is the same kind of thing, a few static pages built and checked by the same builder, with its own repository and its own domain.
+The host was built for one site, theclamlife.com. A second one now needs a home: bluesailnyc.com, the site of Blue Sail Technologies. It is the same kind of thing, a few static pages built and checked by the same builder, with its own repository and its own domain.
 
 [ADR 0001](0001-one-instance-behind-cloudflare.md) chose a server over a bucket partly because other things would follow the first site. Those are small services. This is not one of them: it is another static site, and it fits on the host that is already there. Serving static pages leaves that host idle almost all of the time, and a second instance would double the largest line on the bill, the public IPv4 address, to serve a few more pages.
 

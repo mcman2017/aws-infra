@@ -1,10 +1,10 @@
 # aws-infra
 
-The infrastructure behind [theclamlife.com](https://theclamlife.com) and [nyc-blue-sail.com](https://nyc-blue-sail.com): one small EC2 instance behind Cloudflare, described completely in this repository.
+The infrastructure behind [theclamlife.com](https://theclamlife.com) and [bluesailnyc.com](https://bluesailnyc.com): one small EC2 instance behind Cloudflare, described completely in this repository.
 
 I kept it small on purpose. The whole thing is one CloudFormation template, about a dozen Terraform files, seven short Ansible roles, four workflows and one list of sites, and I can explain every file on a whiteboard. Where I traded something away to keep it that small, the decision records in `docs/adr/` say what and why.
 
-Which sites the host serves is one file, [`sites.yml`](sites.yml): a key and a domain for each. Terraform, Ansible and the scripts on the host all read it. Each site's own source, and the workflows that deploy it, live in a repository of their own; for theclamlife.com that is `mcman2017/theclamlife.com`.
+Which sites the host serves is one file, [`sites.yml`](sites.yml): a key and a domain for each. Terraform, Ansible and the scripts on the host all read it. Each site's own source, and the workflows that deploy it, live in a repository of their own; for theclamlife.com that is `mcman2017/theclamlife.com`, and for bluesailnyc.com it is `mcman2017/nyc-blue-sail.com`. That repository is named for the company's other domain, which Cloudflare redirects to bluesailnyc.com before a request reaches this host.
 
 The project is named for the first site, so everything in the account is called `theclamlife`, whichever site it serves.
 
@@ -126,7 +126,7 @@ For comparison, an EKS control plane alone is $73.00 a month, a NAT gateway is $
 
 From an account with nothing in it to served sites. The first step is done by hand, once. Everything after it is a workflow or a paste. Steps 5 to 8 are done once for each site.
 
-1. **Bootstrap stack.** In the AWS console, in us-east-1, create a CloudFormation stack named `theclamlife-bootstrap` from `bootstrap/bootstrap.yaml` (upload the file). The subject parameters default to this repository and the repository of theclamlife.com; a fork needs its own. `BlueSailRepoSubject` is the same thing for the repository of nyc-blue-sail.com: left empty, that site's two roles are not created. Set `CreateOidcProvider` to `false` if the account already trusts GitHub. Tick the box that acknowledges named IAM resources. The stack's Outputs tab then shows the role ARNs and two bucket names.
+1. **Bootstrap stack.** In the AWS console, in us-east-1, create a CloudFormation stack named `theclamlife-bootstrap` from `bootstrap/bootstrap.yaml` (upload the file). The subject parameters default to this repository and the repository of theclamlife.com; a fork needs its own. `BlueSailRepoSubject` is the same thing for `nyc-blue-sail.com`, the repository of bluesailnyc.com: left empty, that site's two roles are not created. Set `CreateOidcProvider` to `false` if the account already trusts GitHub. Tick the box that acknowledges named IAM resources. The stack's Outputs tab then shows the role ARNs and two bucket names.
 2. **Approval gates.** In this repository create an environment named `production`, add yourself as a required reviewer and limit it to the `main` branch. In each site repository do the same for an environment named `live`. The apply workflow refuses to run unless this repository is public, because the host clones it without credentials, and unless `production` has a required reviewer.
 3. **Secrets, this repository.** `AWS_ROLE_ARN_PLAN`, `AWS_ROLE_ARN_APPLY`, `TF_STATE_BUCKET` and `ARTIFACT_BUCKET`, copied from the stack outputs. Nothing here is a credential. They are secrets because each value contains the account ID. Setting them arms the pipeline: until they exist, the apply workflow skips itself.
 4. **First apply.** Run the `apply` workflow on `main`, read the plan in its summary, approve. Terraform is done in a few minutes. The first host then needs roughly ten more to boot, converge and take the address, and the workflow waits for it.

@@ -58,7 +58,7 @@ F = "f" * 40
 G = "9" * 40
 
 TWO_SITES = {
-    "bluesail": {"domain": "nyc-blue-sail.com"},
+    "bluesail": {"domain": "bluesailnyc.com"},
     "theclamlife": {"domain": "theclamlife.com"},
 }
 
@@ -714,7 +714,7 @@ class SiteSyncTest(HostCase):
 
 
 class SelfCheckTest(HostCase):
-    BOTH = ("theclamlife.com", "nyc-blue-sail.com")
+    BOTH = ("theclamlife.com", "bluesailnyc.com")
 
     def test_the_probe_passes_only_when_every_site_answers(self):
         host = self.host
@@ -742,7 +742,7 @@ class SelfCheckTest(HostCase):
         for _ in range(12):
             status, out = host.selfcheck()
             self.assertEqual(status, 0, out)
-            self.assertLine("Caddy is up but did not answer for: nyc-blue-sail.com", out)
+            self.assertLine("Caddy is up but did not answer for: bluesailnyc.com", out)
 
         self.assertIsNone(host.state("failures"))
         self.assertEqual(host.calls("docker"), [])

@@ -1,0 +1,203 @@
+# Nothing here needs AWS. These checks read files and say whether they are
+# well formed, and one job runs the host's two scripts against stand-ins.
+# They run on every push and every pull request, including ones from forks.
+# Terraform has its own checks in plan.yml.
+
+name: lint
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+# GitHub's default shell does not stop when the first command of a pipe
+# fails. Naming bash turns that on.
+defaults:
+  run:
+    shell: bash
+
+env:
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  # Only used to render the Caddyfile template the way the host does.
+  ANSIBLE_CORE_VERSION: 2.22.1
+
+jobs:
+  python-linters:
+    name: YAML, Ansible, CloudFormation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ansible-lint brings a current ansible-core, which needs Python 3.13
+      # here. The host runs the older ansible-core that Amazon Linux ships,
+      # so the playbook sticks to built-in modules that exist in both.
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install the linters
+        run: python -m pip install --disable-pip-version-check --quiet yamllint==1.38.0 ansible-lint==26.11.1 cfn-lint==1.64.0
+
+      - name: yamllint
+        run: yamllint --strict .
+
+      - name: ansible-lint
+        if: ${{ !cancelled() }}
+        run: ansible-lint
+
+      - name: cfn-lint
+        if: ${{ !cancelled() }}
+        run: cfn-lint bootstrap/bootstrap.yaml
+
+      # A site is added in two places: sites.yml, and a pair of roles in the
+      # bootstrap template, which CloudFormation cannot generate from a
+      # list. This is the check that the second place was not forgotten, and
+      # that a key is something every path it ends up in can carry.
+      - name: Every site in sites.yml has its roles in the bootstrap template
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          import re
+          import sys
+
+          import yaml
+
+          sites = yaml.safe_load(open("sites.yml", encoding="utf-8"))["sites"]
+          template = open("bootstrap/bootstrap.yaml", encoding="utf-8").read()
+          problems = []
+          for key, site in sites.items():
+              if not re.fullmatch(r"[a-z][a-z0-9]*", key):
+                  problems.append(f"{key}: a site key is lower-case letters and digits, starting with a letter")
+              if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", str(site.get("domain", ""))):
+                  problems.append(f"{key}: domain is missing or is not a plain host name")
+              for needed in (
+                  f"/releases/{key}/*",
+                  f"parameter/theclamlife/sites/{key}/preview",
+                  f"parameter/theclamlife/sites/{key}/live",
+              ):
+                  if needed not in template:
+                      problems.append(f"{key}: bootstrap/bootstrap.yaml has no statement for {needed}")
+          for problem in problems:
+              print(f"::error::{problem}")
+          print(f"{len(sites)} site(s) checked: {', '.join(sites)}")
+          sys.exit(1 if problems else 0)
+          PY
+
+  workflows-and-shell:
+    name: Workflows and shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # actionlint also runs shellcheck over every "run:" block.
+      - name: actionlint
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      # The first-boot script is a Terraform template. The only template
+      # syntax in it is a block of plain assignments, so it is still valid
+      # shell and can be checked like the others.
+      - name: shellcheck
+        if: ${{ !cancelled() }}
+        run: shellcheck scripts/*.sh ansible/roles/*/files/*.sh terraform/first-boot.sh.tftpl
+
+  host-scripts:
+    name: Host scripts against stand-ins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # site-sync and selfcheck only run for real on the host: they call
+      # AWS, Docker and Caddy. The tests run copies of them in a scratch
+      # folder with those three replaced by stand-ins, and check what the
+      # scripts decide, above all when a step fails. Everything else is the
+      # runner's own GNU tools, as on the host. Python and jq are on the
+      # runner already, and the tests use nothing else.
+      - name: Run the scripts through their scenarios
+        run: python3 -m unittest discover --start-directory tests --verbose
+
+  caddy:
+    name: Caddyfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Ansible
+        run: python -m pip install --disable-pip-version-check --quiet "ansible-core==${ANSIBLE_CORE_VERSION}"
+
+      # The Caddyfile is a template: one group of site blocks for every site
+      # in sites.yml. Render it with the same module the host uses, for the
+      # same list of sites, so that what is validated below is what the host
+      # would be given.
+      - name: Render the Caddyfile for the sites in sites.yml
+        run: |
+          config=$(mktemp -d)
+          echo "CADDY_CONFIG=$config" >>"$GITHUB_ENV"
+          ansible localhost \
+            --inventory localhost, \
+            --connection local \
+            --module-name ansible.builtin.template \
+            --args "src=ansible/roles/caddy/templates/Caddyfile.j2 dest=$config/Caddyfile mode=0644" \
+            --extra-vars @sites.yml \
+            --extra-vars "ansible_python_interpreter=$(command -v python)"
+          echo "Site blocks in the rendered file:"
+          grep -E '^[a-z0-9*][^ ]* \{$' "$config/Caddyfile"
+
+      # Validate with the exact image the host runs, read from compose.yaml,
+      # so an image bump and a Caddyfile change are tested against each
+      # other. Caddy loads every site's certificate while validating, so
+      # each site gets a throwaway one, in the folder the host would use.
+      - name: Validate the rendered Caddyfile with the pinned image
+        run: |
+          image=$(awk '$1 == "image:" { print $2 }' ansible/roles/caddy/files/compose.yaml)
+          cp ansible/roles/caddy/files/authenticated_origin_pull_ca.pem "$CADDY_CONFIG/"
+          python - >"$RUNNER_TEMP/sites.txt" <<'PY'
+          import yaml
+
+          for key, site in yaml.safe_load(open("sites.yml", encoding="utf-8"))["sites"].items():
+              print(key, site["domain"])
+          PY
+          while read -r key domain; do
+            mkdir -p "$CADDY_CONFIG/tls/$key"
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+              -subj "/CN=$domain" \
+              -addext "subjectAltName=DNS:$domain,DNS:*.$domain" \
+              -keyout "$CADDY_CONFIG/tls/$key/key.pem" -out "$CADDY_CONFIG/tls/$key/cert.pem"
+          done <"$RUNNER_TEMP/sites.txt"
+          chmod -R a+rX "$CADDY_CONFIG"
+          docker run --rm --volume "$CADDY_CONFIG:/etc/caddy:ro" "$image" caddy validate --config /etc/caddy/Caddyfile

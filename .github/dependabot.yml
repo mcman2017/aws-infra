@@ -1,0 +1,24 @@
+# Pins only stay honest if something proposes moving them.
+#
+# Covered here: the commit SHA of every GitHub Action, and the Caddy image
+# digest in the Compose file. Each proposal arrives as a pull request and
+# goes through the same checks as any other change.
+#
+# Not covered, bumped by hand: Terraform and the AWS provider (GitHub's list
+# of supported ecosystems, read on 2026-12-21, gives Terraform as 0.13 to
+# 1.15.x, and this repository needs 1.17), the Compose plugin
+# (ansible/roles/docker/defaults/main.yml) and the linters downloaded in the
+# workflows. Each of those has its version and its hash side by side.
+
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker-compose
+    directory: /ansible/roles/caddy/files
+    schedule:
+      interval: weekly

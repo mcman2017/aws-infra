@@ -1,0 +1,198 @@
+# A merge to main is the only way infrastructure changes.
+#
+#   preflight   is the pipeline configured, public and gated?
+#   plan        what will change, computed with the read-only role
+#   apply       waits for approval in the "production" environment, then
+#               applies with the apply role, waits for the host to settle
+#               and asks it to converge from Git
+#
+# The apply job plans again before it applies. The saved plan is deliberately
+# not passed between jobs as an artifact: this repository is public and a
+# plan file contains the account ID. If main moves between the two jobs, the
+# apply output shows what really happened.
+#
+# Changes under ansible/ also start this workflow. Terraform then has nothing
+# to do and the last step makes the host pick the change up at once instead
+# of at its next half-hourly check.
+#
+# sites.yml starts it too. A new site needs both halves, in this order:
+# Terraform creates its channel parameters and lets the host store its key,
+# and only then can the host converge on the longer list.
+
+name: apply
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - terraform/**
+      - ansible/**
+      - scripts/**
+      - sites.yml
+      - .github/workflows/apply.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One apply at a time, never cancelled halfway. If several pile up, GitHub
+# keeps only the newest one waiting, and that is the one that matters.
+concurrency:
+  group: apply
+  cancel-in-progress: false
+
+# GitHub's default shell does not stop when the first command of a pipe
+# fails. Naming bash turns that on.
+defaults:
+  run:
+    shell: bash
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TERRAFORM_VERSION: 1.17.3
+
+jobs:
+  preflight:
+    name: Is the pipeline ready?
+    # The AWS roles trust the main branch only, so a manual run from any
+    # other branch stops here.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # to read the protection rules of the production environment
+      contents: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check secrets, visibility and the approval rule
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          HAVE_SECRETS: >-
+            ${{ secrets.AWS_ROLE_ARN_PLAN != '' && secrets.AWS_ROLE_ARN_APPLY != ''
+            && secrets.TF_STATE_BUCKET != '' && secrets.ARTIFACT_BUCKET != '' }}
+        run: |
+          # Not configured yet is a normal state: the first push happens
+          # before the bootstrap stack exists. Skip, visibly, without failing.
+          if [[ "$HAVE_SECRETS" != true ]]; then
+            echo "ready=false" >>"$GITHUB_OUTPUT"
+            echo "::notice title=Apply skipped::The AWS secrets are not set yet. The README lists them under 'How to rebuild'."
+            exit 0
+          fi
+
+          # With the secrets set the pipeline is armed, and from here on a
+          # missing piece is an error.
+
+          # The host clones this repository with no credentials. If that
+          # does not work from here, it will not work from the host either.
+          if ! GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote --exit-code "$REPO_URL" refs/heads/main >/dev/null 2>&1; then
+            echo "::error title=Repository is not public::The host must be able to clone $REPO_URL without credentials."
+            exit 1
+          fi
+
+          # "Apply waits for approval" is only true while the environment has
+          # a required reviewer. Refuse to run without one. When the
+          # environment does not exist the API answers with an error document
+          # instead of a number, so anything but a positive count is a no.
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/production" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' 2>/dev/null) || reviewers=""
+          if ! [[ "$reviewers" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error title=No approval rule::Create the environment 'production' with a required reviewer under Settings, Environments."
+            exit 1
+          fi
+
+          echo "ready=true" >>"$GITHUB_OUTPUT"
+
+  plan:
+    name: Plan with the read-only role
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # to ask GitHub for the OIDC token that AWS exchanges for the role
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Assume the read-only plan role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_PLAN }}
+          role-session-name: plan-${{ github.run_id }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - name: Initialise
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: terraform -chdir=terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      - name: Plan
+        env:
+          TF_VAR_artifact_bucket: ${{ secrets.ARTIFACT_BUCKET }}
+          TF_VAR_repo_url: ${{ github.server_url }}/${{ github.repository }}.git
+        run: bash scripts/plan-summary.sh
+
+  apply:
+    name: Apply after approval
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # The apply role trusts this environment and nothing else. The approval
+    # rule on the environment is therefore the gate in front of AWS.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # to ask GitHub for the OIDC token that AWS exchanges for the role
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Assume the apply role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_APPLY }}
+          role-session-name: apply-${{ github.run_id }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - name: Initialise
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: terraform -chdir=terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      - name: Apply
+        env:
+          TF_VAR_artifact_bucket: ${{ secrets.ARTIFACT_BUCKET }}
+          TF_VAR_repo_url: ${{ github.server_url }}/${{ github.repository }}.git
+        run: terraform -chdir=terraform apply -input=false -no-color -auto-approve -lock-timeout=300s
+
+      # Terraform returns as soon as AWS has accepted the change. Whether a
+      # new host actually boots, converges and takes the address is only
+      # known later, so the job waits and fails if it does not happen.
+      - name: Wait for the host to settle
+        run: bash scripts/wait-for-host.sh "$(terraform -chdir=terraform output -raw autoscaling_group)"
+
+      - name: Converge the host from main
+        run: bash scripts/run-on-host.sh theclamlife-converge

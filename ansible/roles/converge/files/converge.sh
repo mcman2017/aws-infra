@@ -34,7 +34,9 @@ options=(
   --url "$REPO_URL"
   --checkout "$REPO_BRANCH"
   --directory /var/lib/ansible-pull
-  --inventory localhost,
+  # The comma makes this a list of one host, not the name of a file. Quoted,
+  # because a bare comma inside an array reads as a separator typed by mistake.
+  --inventory "localhost,"
   --clean
 )
 if [[ "${1:-}" == "--if-changed" && -e "$STAMP" ]]; then

@@ -240,4 +240,4 @@ Then the other way round, with the new site's role and the first site's key.
 | AWS provider | `terraform/versions.tf` and `terraform/.terraform.lock.hcl` | by hand, then `terraform providers lock` for each platform |
 | tflint, Trivy, actionlint, version and sha256 | top of `plan.yml` and `lint.yml` | by hand, both values together |
 | tflint AWS rule set | `terraform/.tflint.hcl` | by hand |
-| yamllint, ansible-lint, cfn-lint | `lint.yml` | by hand |
+| yamllint, ansible-lint, cfn-lint, ansible-core | `lint.yml` | by hand |

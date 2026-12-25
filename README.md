@@ -44,7 +44,7 @@ flowchart LR
 - **Network.** A VPC of its own with two public subnets in two zones. No NAT gateway, no load balancer.
 - **Host.** One `t4g.small` in an Auto Scaling group of exactly one. It keeps nothing that is not also in Git, S3 or Parameter Store, and it is replaced every seven days.
 - **Web server.** Caddy in a single container, serving each site's static files from disk.
-- **Edge.** Cloudflare terminates public TLS, caches the fingerprinted assets and is the only thing allowed to reach the host.
+- **Edge.** Cloudflare terminates public TLS, caches the fingerprinted assets and is the only thing allowed to reach the host. Pages carry `Cache-Control: no-transform`, which tells it to pass them on as they are and add no scripts of its own.
 
 ## The request path
 

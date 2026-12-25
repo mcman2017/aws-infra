@@ -72,6 +72,25 @@
 	import security_headers
 	encode zstd gzip
 
+	# Pages keep their URL between releases, so browsers must ask each time.
+	# The answer is usually a short "not modified".
+	#
+	# no-transform tells Cloudflare to pass a page on as it is. Left to
+	# itself it rewrites HTML on the way out to add scripts of its own (an
+	# analytics beacon, a bot-detection snippet). The policy above refuses
+	# both in the browser, so all they add is a tag in the source and two
+	# errors in the console.
+	#
+	# Caddy's own encode obeys no-transform too: a response that already
+	# carries it is sent uncompressed. So the header is set here, outside
+	# the handlers that produce the page, and deferred: it is added as the
+	# response leaves, after encode has decided to compress.
+	@pages not path /assets/* /deploy.json
+	header @pages {
+		Cache-Control "no-cache, no-transform"
+		defer
+	}
+
 	# Written by site-sync on this host, not part of the release. It says
 	# which commit this channel serves, so it must never be cached.
 	handle /deploy.json {
@@ -88,22 +107,12 @@
 		@fingerprinted path /assets/*
 		header @fingerprinted Cache-Control "public, max-age=31536000, immutable"
 
-		# Everything else keeps its URL between releases, so browsers must
-		# ask each time. The answer is usually a short "not modified".
-		#
-		# no-transform tells Cloudflare to pass a page on as it is. Left to
-		# itself it rewrites HTML on the way out to add scripts of its own
-		# (an analytics beacon, a bot-detection snippet). The policy above
-		# refuses both in the browser, so all they add is a tag in the
-		# source and two errors in the console.
-		@pages not path /assets/*
-		header @pages Cache-Control "no-cache, no-transform"
-
 		file_server
 	}
 
 	# Error routes are a separate chain, so the headers are set again here
-	# rather than trusting whatever the first chain left behind.
+	# rather than trusting whatever the first chain left behind. Nothing
+	# compresses in this chain, so the 404 page can carry its header at once.
 	handle_errors 404 {
 		import security_headers
 		root * /srv/sites/{args[0]}/{args[1]}

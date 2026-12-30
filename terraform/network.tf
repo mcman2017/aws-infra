@@ -1,7 +1,7 @@
 # A small VPC of its own, so nothing here depends on, or leaks into, the
 # account's default network. Two public subnets in two zones. No private
-# subnets and no NAT gateway: the only machine is a public web server, and a
-# NAT gateway alone would cost more than everything else here put together.
+# subnets and no NAT gateway: the only machine is a public web server, so a
+# NAT gateway would be billed by the hour with nothing to do.
 
 # Not every zone offers Graviton instances, and zone letters map to different
 # data centres in every account. Ask which zones offer the type instead of

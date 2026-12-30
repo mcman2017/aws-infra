@@ -91,7 +91,7 @@ What is in place:
 - **Releases cannot be swapped.** An archive is written once, and the host refuses an archive that contains anything but plain files and directories.
 - **Patching is replacement.** No instance lives much past seven days, and each new one starts from the newest Amazon Linux 2023 image. A weekly job fails if the live host is older than nine days.
 - **Response headers.** The same for every site: HSTS for one year on each host, a Content-Security-Policy that allows only same-origin scripts, styles, images and fonts, `nosniff`, a referrer policy, a permissions policy and `frame-ancestors 'none'`.
-- **Spend.** The bootstrap stack creates a 10 dollar monthly budget for the account. It sends alerts only once an address is given in the stack's `AlertEmail` parameter; until then it is a number in the console.
+- **Spend.** The bootstrap stack creates a monthly budget for the account. It sends alerts only once an address is given in the stack's `AlertEmail` parameter; until then it is a number in the console.
 
 What I know is weak, and accept for now:
 
@@ -102,25 +102,16 @@ What I know is weak, and accept for now:
 - **The sites share the host.** One Caddy process, one host role, one disk. CI keeps one site's workflows away from another site's pages, and nothing on the host separates the sites from each other. That is right for static sites with one owner. It would not be for tenants.
 - **Logs stay on the host.** They are capped, and they are gone when the host is replaced. Nothing ships them anywhere and nothing alerts on them.
 
-## What it costs
+## Cost optimization
 
-Prices for us-east-1, December 2026, for a month of 730 hours.
+Cost was a design input. What keeps it down:
 
-| Item | Sizing | Rate | During the T4g trial | After it |
-|---|---|---|---:|---:|
-| EC2 `t4g.small` | 730 hours | $0.0168 an hour; 750 hours a month free until 31 Dec 2027 | $0.00 | $12.26 |
-| EBS gp3 disk | 10 GB | $0.08 per GB-month | $0.80 | $0.80 |
-| Public IPv4 address | 1 Elastic IP | $0.005 an hour | $3.65 | $3.65 |
-| S3, releases and Terraform state | a few megabytes | $0.023 per GB-month | $0.00 | $0.00 |
-| Data transfer out | far below the free allowance | first 100 GB a month free, then $0.09 per GB | $0.00 | $0.00 |
-| Systems Manager, Parameter Store, Budgets | | no charge at this scale | $0.00 | $0.00 |
-| **Total** | | | **$4.45** | **$16.71** |
-
-The weekly replacement runs two instances side by side for a few minutes, which adds about an hour of instance time a month. The instance uses standard CPU credits, not unlimited, so a busy process slows the host down and cannot add to the bill.
-
-A second site adds nothing to the table. It shares the instance and the address, and its releases are a few more megabytes in a bucket that is already there.
-
-For comparison, an EKS control plane alone is $73.00 a month, a NAT gateway is $32.85 and an Application Load Balancer is $16.43, each before it does any work.
+- **Nothing runs that the sites do not need.** There is no NAT gateway, load balancer, managed database or cluster control plane. Each of those is billed by the hour before it does any work.
+- **One host serves every site.** A second site shares the instance and the address, and its releases are a few more megabytes in a bucket that is already there.
+- **The instance cannot run up a bill.** It is a small Graviton instance on standard CPU credits, not unlimited, so a busy process slows the host down and adds nothing to the cost.
+- **Patching by replacement adds very little.** The weekly replacement runs two instances side by side for a few minutes, about an hour of extra instance time a month.
+- **Storage cleans up after itself.** The host's disk is deleted with the host, and old state versions, deleted files and failed uploads expire from the buckets. Releases are kept, so that any of them can be served again.
+- **A budget covers the whole account.** The bootstrap stack creates it, and once an address is given it alerts on actual and on forecast spending.
 
 ## How to rebuild
 

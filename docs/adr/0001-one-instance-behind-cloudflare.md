@@ -6,7 +6,7 @@ Status: accepted, December 2026
 
 theclamlife.com is a static site: a few pages, one stylesheet, two small scripts. It gets modest traffic. The domain's DNS is already on Cloudflare and stays there.
 
-I wanted the site on AWS, on a server I run, for a few dollars a month, and built so that I could lose the server at any moment without losing anything.
+I wanted the site on AWS, on a server I run, at a low running cost, and built so that I could lose the server at any moment without losing anything.
 
 ## Decision
 
@@ -18,7 +18,7 @@ There is no load balancer, no NAT gateway, no container orchestrator and no data
 
 Kubernetes is what I would choose for several services, several people and a need to schedule work across machines. None of that is true here.
 
-The numbers make the same point. Everything in this repository costs $4.45 a month while the T4g trial lasts and $16.71 after it. An EKS control plane is $73.00 a month before the first node. A real cluster also wants a load balancer ($16.43) and, with private subnets, a NAT gateway ($32.85). That is about $120 a month of fixed cost in front of some static files.
+Cost makes the same point. An EKS control plane is billed by the hour before the first node exists. A real cluster also wants a load balancer and, with private subnets, a NAT gateway, and those are billed by the hour too. That is a lot of fixed cost in front of some static files.
 
 The cost I care about more is attention. A cluster brings upgrades on AWS's schedule, add-ons, node groups and an ingress controller. Each is something to patch and something that can fail at a bad time, and none of it would make these pages load faster or stay up longer than one process serving files from disk.
 
@@ -40,6 +40,6 @@ I do not think that makes the server the right call for the site alone. It makes
 
 - **One instance is a single point of failure.** If it dies, the site is down until the group has built its replacement. Planned replacements start the new host first, so they should cost the few seconds it takes the address to move, not minutes. The subnets span two zones, so losing a zone delays the rebuild and does not prevent it.
 - **There is an operating system to patch.** I handle that by replacing the host every week from the newest image instead of patching in place. See ADR 0003.
-- **A public IPv4 address costs $3.65 a month**, which is most of the bill during the trial. The alternative, a load balancer in front of a private instance, costs several times that.
+- **The public IPv4 address is billed by the hour**, whether or not anyone visits. The alternative, a load balancer in front of a private instance, costs several times as much.
 - **Cloudflare is a hard dependency.** The origin refuses everyone else, so if Cloudflare cannot reach it there is no other way in. I accept that because Cloudflare would be in front of the site in any design, and a closed origin is worth more to me than a fallback path.
 - **Moving to EKS or to S3 later is cheap.** The site is a folder of files named for a commit. Nothing about how it is built or released assumes this host.
